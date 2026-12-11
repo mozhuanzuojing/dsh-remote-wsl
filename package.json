@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-wsl",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Remote-WSL for the DeepSeek Harness: treat a WSL distro as a remote execution host — status, terminal, resident remote dsh agent (SDK), Web UI window, and desktop-version parity. The DSH desktop shell cannot attach to a remote host (its host is spawned locally), so this plugin is the honest equivalent: it drives the WSL side from the Windows host instead of pretending to be a remote-connection UI.",
   "icon": "./icon.svg",
   "author": "磨砖做镜 (mozhuanzuojing) <mozhuanzuojing2020@163.com>",
@@ -61,11 +61,11 @@
     "hooks": "git config core.hooksPath .githooks"
   },
   "engines": {
-    "node": ">=24",
-    "dsh": ">=0.2.2-rc.5"
+    "node": ">=24.22.3",
+    "dsh": ">=0.3.0-alpha.1"
   },
   "dsh": {
-    "devBaseline": "0.2.2-rc.5",
+    "devBaseline": "0.3.0-alpha.1",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -77,7 +77,7 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.2.2-rc.5": "compatible"
+        "0.3.0-alpha.1": "compatible"
       }
     }
   },
