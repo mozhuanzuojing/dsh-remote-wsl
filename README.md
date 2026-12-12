@@ -14,7 +14,7 @@
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.12.5**（未发布；npm 线上 0.12.4） · 开发依据 DSH **0.3.0-alpha.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.12.6**（未发布；npm 线上 0.12.4） · 开发依据 DSH **0.3.0-rc.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -508,6 +508,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 ## 更新日志与许可
 
+- **0.12.6（未发布）兼容下限抬到 DSH `>=0.3.0-rc.1`**：宿主已升级；`engines.dsh` 同步，低于该版本会被判 `incompatible-version`。
 - **0.12.5（未发布，待批）修正 0.12.4 里一处错误归因**：`wsl_exec` 的 exit 127 提示原写"最常见原因：`vmIdleTimeout` 空闲停机"，被事主一句"是 wslc 升级重建"当场证伪 ⇒ 改为**列举**停机来源（wslc 升级/重建、`wsl --shutdown`、idle 超时）且**不排名**，并加一条断言禁止再写排名。只有诊断文案变化，无行为变化。
 
 - **0.12.4（2026-12-12）在 0.3.0-alpha.1 上把"兼容"做到"能力对等"**：`wsl` preset 的静态拷贝补齐 0.3.0-alpha.1 标准的漂移——不再写死 `tool-fs.applyPatch: false`（**`apply_patch` 回来了**）、补 `tool-cordis`（`cordis_inspect`）与 `tool-document`（`document_*`）、`skill-filesystem.customSkillDirs` 注册期解析（`dsh-doc` / `dsh-upgrade-plugin` 回来了）、`tool-subagent-control.interrupt: false`（不再比标准模式多一个 `interrupt_agent`）、`tool-plugin-manager` 用与上游相同的 `!!js "!ctx.get('profileContext')"`（preset 19 → 21 行）。新增**反向断言**：`npm run check:preset` 读宿主真实的 `standard.patch.yml` 逐行/逐 config 键对读（负例可抓回 `applyPatch:false` 这类漂移；缺 yml 时明确 SKIP、不静默当绿；已进 `verify`）+ 注册期 `readDocument('standard')` 自检把漂移写进 `startup.log` / `wsl_status`。同时把逐请求日志拆到 `ops.log`（原来 13MB 的 `launch-stderr.log`，且把 256KB `daemon.log` 里的启动/自退历史冲掉）。验证证据：[docs/2026-12-12-dsh-0.3.0-alpha.1-strengthening.md](docs/2026-12-12-dsh-0.3.0-alpha.1-strengthening.md)
