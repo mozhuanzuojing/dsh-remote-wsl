@@ -348,6 +348,33 @@ function notStartedResult(exitCode, stderr) {
  *   · `truncated.*` 只在该流**真的丢过字节**时为真（到上限但没溢出 ⇒ false）；
  *   · `killedBy === null` 仅表示"没起进程"（关停拒绝 / 脚本落盘失败）。
  */
+/**
+ * `bash: /tmp/xxx.sh: No such file or directory`（exit 127）的可诊断化。
+ *
+ * 实测场景（2026-12-12）：WSL 发行版被 WSL 服务**正常 poweroff**（`journalctl --list-boots` 显示每次
+ * uptime 只有约 5 分钟，末行是 `systemd-poweroff.service`），而 `/tmp` 是 **tmpfs** ⇒ 我们写进
+ * `/tmp/dsh-rwsl-*.sh` 的脚本在 `wsl.exe` 起来之前就被抹掉，bash 报"文件不存在"。
+ * 这跟"发行版名写错"（UNC 写不进去，writeScript 会抛）**完全不同**，但用户看到的只是一句裸 errno，
+ * 于是会去查插件 —— 把根因写成一行提示，比让人对着 `No such file or directory` 猜要值钱。
+ *
+ * 为什么只在这个组合上追加：exit 127 + 脚本自己的路径 + `No such file or directory` 三者同时出现，
+ * 才可能是"脚本被执行前消失"；其它 127（command not found）不该被这段文案污染。
+ * @returns 原 stderr，命中该形态时追加提示
+ */
+export function annotateVanishedScript({ exitCode = 0, stderr = '', scriptPath = '', distro = '' } = {}) {
+  const text = String(stderr ?? '');
+  const name = scriptPath ? String(scriptPath).split('/').pop() : '';
+  if (exitCode !== 127 || !name || !text.includes(name) || !/No such file or directory/i.test(text)) return text;
+  return (
+    `${text.replace(/\s*$/, '')}\n` +
+    `remote-wsl: 脚本 ${scriptPath} 在 wsl.exe 执行前就消失了。最常见原因：**发行版刚被 WSL 正常停机**` +
+    `（/tmp 是 tmpfs，随 VM 一起清空；Windows 的 wsl2.vmIdleTimeout 默认 60s 空闲即停）。` +
+    `核对方式：\`wsl.exe -d ${distro || '<distro>'} -- bash -c 'journalctl --list-boots | tail -3'\`` +
+    ` 看每次 boot 的 uptime 是否很短、末行是否 systemd-poweroff；` +
+    `调大 \`%USERPROFILE%\\.wslconfig\` 里 \`[wsl2] vmIdleTimeout\`（毫秒）可避免频繁停机。`
+  );
+}
+
 export function runWsl(cfg, script, opts = {}) {
   const lifecycle = activeLifecycle();
   if (!opts.allowDuringShutdown && lifecycle && lifecycle.isShuttingDown()) {
@@ -425,10 +452,12 @@ export function runWsl(cfg, script, opts = {}) {
       // 旧写法 `code ?? 0` 会把它记成**成功**（空 stdout + exitCode 0 = 伪成功，2026-10-23 真 child 探针
       // probe-real-child-settle 实测 codes=0,0 才发现）。`terminationOf` 里保留"信号 ⇒ exitCode 1"。
       const term = terminationOf({ code, signalCode, timedOut, aborted });
+      const stdoutText = readWslOutput(Buffer.concat(out.chunks));
+      const stderrText = readWslOutput(Buffer.concat(err.chunks));
       resolve({
         exitCode: term.exitCode,
-        stdout: readWslOutput(Buffer.concat(out.chunks)),
-        stderr: readWslOutput(Buffer.concat(err.chunks)),
+        stdout: stdoutText,
+        stderr: annotateVanishedScript({ exitCode: term.exitCode, stderr: stderrText, scriptPath: file, distro: cfg.distro }),
         timedOut,
         aborted,
         truncated: { stdout: truncated.stdout, stderr: truncated.stderr },
