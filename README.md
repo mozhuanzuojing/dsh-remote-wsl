@@ -14,7 +14,7 @@
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.12.4** · 开发依据 DSH **0.3.0-alpha.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.12.5**（未发布；npm 线上 0.12.4） · 开发依据 DSH **0.3.0-alpha.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -507,6 +507,8 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 验证与设计记录：[docs/](docs/)（契约、面板规格、评审）、[GAP-AUDIT.md](GAP-AUDIT.md)（与 VS Code Remote-WSL 的差距核实）、[docs/2026-10-27-fix-round-3.md](docs/2026-10-27-fix-round-3.md)（v0.3.0：供应链校验接线、F-50/F-32/F-33、listDir 符号链接、守护 EPIPE/死代码、集成测试）、[spike/verify/](spike/verify/)（每轮探针与 REPORT）。
 
 ## 更新日志与许可
+
+- **0.12.5（未发布，待批）修正 0.12.4 里一处错误归因**：`wsl_exec` 的 exit 127 提示原写"最常见原因：`vmIdleTimeout` 空闲停机"，被事主一句"是 wslc 升级重建"当场证伪 ⇒ 改为**列举**停机来源（wslc 升级/重建、`wsl --shutdown`、idle 超时）且**不排名**，并加一条断言禁止再写排名。只有诊断文案变化，无行为变化。
 
 - **0.12.4（2026-12-12）在 0.3.0-alpha.1 上把"兼容"做到"能力对等"**：`wsl` preset 的静态拷贝补齐 0.3.0-alpha.1 标准的漂移——不再写死 `tool-fs.applyPatch: false`（**`apply_patch` 回来了**）、补 `tool-cordis`（`cordis_inspect`）与 `tool-document`（`document_*`）、`skill-filesystem.customSkillDirs` 注册期解析（`dsh-doc` / `dsh-upgrade-plugin` 回来了）、`tool-subagent-control.interrupt: false`（不再比标准模式多一个 `interrupt_agent`）、`tool-plugin-manager` 用与上游相同的 `!!js "!ctx.get('profileContext')"`（preset 19 → 21 行）。新增**反向断言**：`npm run check:preset` 读宿主真实的 `standard.patch.yml` 逐行/逐 config 键对读（负例可抓回 `applyPatch:false` 这类漂移；缺 yml 时明确 SKIP、不静默当绿；已进 `verify`）+ 注册期 `readDocument('standard')` 自检把漂移写进 `startup.log` / `wsl_status`。同时把逐请求日志拆到 `ops.log`（原来 13MB 的 `launch-stderr.log`，且把 256KB `daemon.log` 里的启动/自退历史冲掉）。验证证据：[docs/2026-12-12-dsh-0.3.0-alpha.1-strengthening.md](docs/2026-12-12-dsh-0.3.0-alpha.1-strengthening.md)
 - **0.12.3（2026-12-12）适配 DSH 0.3.0-alpha.1**：`engines.dsh` 抬到 **`>=0.3.0-alpha.1`**（下限 = 实测通过版本），`dsh.devBaseline` / `dsh.compatibility.dshReleases` 同步；Node 下限跟随 0.3.0-alpha.1 的硬要求（Windows ≥24.22.3、WSL 侧 ≥26.13.1）。按 0.2.2-rc.5→0.3.0-alpha.1 的升级指南逐条对读（exec-host 改名、tool-call-parent、cordis emit 错误隔离、client 包动态化、React 19、slot 标准 props、session-panel activities）：宿主面无可执行断裂，改动只有元数据与文档。验证证据：[docs/2026-12-12-dsh-0.3.0-alpha.1-adaptation.md](docs/2026-12-12-dsh-0.3.0-alpha.1-adaptation.md)

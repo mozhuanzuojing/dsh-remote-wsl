@@ -14,15 +14,21 @@ import { annotateVanishedScript } from '../src/wsl-io.ts';
 const SCRIPT = '/tmp/dsh-rwsl-25608-abc.sh';
 const vanished = `bash: ${SCRIPT}: No such file or directory\n`;
 
-test('命中：127 + 脚本自己的路径 + No such file ⇒ 追加"发行版可能刚被停机"的提示', () => {
+test('命中：127 + 脚本自己的路径 + No such file ⇒ 追加"发行版被停机/重建"的提示', () => {
   const out = annotateVanishedScript({ exitCode: 127, stderr: vanished, scriptPath: SCRIPT, distro: 'debian-u8-1' });
   assert.notEqual(out, vanished, '必须追加提示（否则用户只能对着裸 errno 猜）');
-  assert.match(out, /发行版刚被 WSL 正常停机/, '要点名最常见的根因');
-  assert.match(out, /tmpfs/, '要解释为什么 /tmp 里的脚本会消失');
+  assert.match(out, /发行版在写入与执行之间被停机\/重建/, '要点名根因类别');
+  assert.match(out, /tmpfs/, '要解释为什么 /tmp 里的脚本会消失、/home 为什么没事');
+  assert.match(out, /wslc/, '要列举 WSL 运行时升级/重建这条真实来源（2026-12-12 实测就是这么发生的）');
   assert.match(out, /journalctl --list-boots/, '要给出可核对的命令');
-  assert.match(out, /vmIdleTimeout/, '要给出可调的旋钮');
+  assert.match(out, /vmIdleTimeout/, '也要留 idle 超时这条来源');
   assert.match(out, /debian-u8-1/, '命令里要带真实发行版名');
   assert.ok(out.startsWith(vanished.trimEnd()), '原始 stderr 必须原样保留在最前面');
+});
+
+test('归因纪律：列举来源但不排名（上一版把 vmIdleTimeout 写成"最常见原因"被事主证伪）', () => {
+  const out = annotateVanishedScript({ exitCode: 127, stderr: vanished, scriptPath: SCRIPT, distro: 'd' });
+  assert.doesNotMatch(out, /最常见原因/, '不许把自己的猜测写成排名 —— 这次就是被"是 wslc 升级重建"当场证伪的');
 });
 
 test('不命中：127 但是 command not found（不能把别的 127 说成停机）', () => {
