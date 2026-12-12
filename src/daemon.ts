@@ -130,6 +130,16 @@ const META_SLOT = String(arg('meta-port', String(PORT_REQ)));
 const metaPath = () => path.join(STATE_DIR, `daemon.${META_SLOT}.json`);
 const tokenPath = () => path.join(STATE_DIR, `daemon.${META_SLOT}.token`);
 const LOG_FILE = path.join(STATE_DIR, 'daemon.log'); // 日志共享（有界 + 每行带 pid），不按槽分
+/**
+ * 逐请求日志单独一个文件（有界 + 每行带 pid）。
+ *
+ * 为什么必须分开（2026-12-12 实测）：`recv op=…` 原来和生命周期行挤同一个 256KB 有界文件，
+ * 一次会话几千个 fs op 就能把启动/自退/拒绝这些**事后唯一能查的行**冲掉；同一份逐请求日志还会
+ * 经 stderr 落进 `launch-stderr.log`，而那个文件只在**下次起守护前**才回卷，实测一天攒到 13MB /
+ * 14.7 万行。拆开后：生命周期行留在 daemon.log / stderr（可长期增长地读），逐请求行进 ops.log
+ * （自己按 256KB 回卷），两边都不再互相淹没。
+ */
+const OPS_LOG_FILE = path.join(STATE_DIR, 'ops.log');
 
 const startedAt = Date.now();
 const token = randomBytes(32).toString('hex');
@@ -141,16 +151,34 @@ try {
   /* 某些挂载（drvfs）不支持 chmod，忽略但下面写文件仍带 0600 */
 }
 
-/** 有界日志：state 目录里的 daemon.log（0600）；超过 256KB 就截断重建，避免无限增长。 */
-function log(...parts) {
-  const line = `[daemon pid=${process.pid} ${new Date().toISOString()}] ${parts.join(' ')}\n`;
+/**
+ * 有界追加：超过上限就整份截断重建（0600）。
+ * 每 64 行才 stat 一次 —— 逐请求日志走同一条路，不该为了量体积在热路径上多一次 syscall。
+ */
+const appendCounters = new Map();
+function appendBounded(file, line, limitBytes = 256 * 1024) {
   try {
-    const st = fs.existsSync(LOG_FILE) ? fs.statSync(LOG_FILE) : null;
-    if (st && st.size > 256 * 1024) fs.writeFileSync(LOG_FILE, '', { mode: 0o600 });
-    fs.appendFileSync(LOG_FILE, line, { mode: 0o600 });
+    const seen = (appendCounters.get(file) ?? 0) + 1;
+    appendCounters.set(file, seen);
+    if (seen === 1 || seen % 64 === 0) {
+      let size = 0;
+      try {
+        size = fs.statSync(file).size;
+      } catch {
+        size = 0; // 还没建过：下面 append 会建
+      }
+      if (size > limitBytes) fs.writeFileSync(file, '', { mode: 0o600 });
+    }
+    fs.appendFileSync(file, line, { mode: 0o600 });
   } catch {
     /* 日志失败不能影响守护 */
   }
+}
+
+/** 有界日志：state 目录里的 daemon.log（0600）；超过 256KB 就截断重建，避免无限增长。 */
+function log(...parts) {
+  const line = `[daemon pid=${process.pid} ${new Date().toISOString()}] ${parts.join(' ')}\n`;
+  appendBounded(LOG_FILE, line);
   // ★ 2026-10-27 第三轮（集成测试实测）：`process.stderr.write` 原来**不在 try/catch 里**，
   // 也没有 `error` 监听 —— 启动它的包装层/父进程关掉 stderr 管道后，下一次写日志会抛 EPIPE，
   // 进程当场 exit 1：跳过 cleanupFiles，元数据与 token 留在状态目录（对用户就是"守护死了还留垃圾"），
@@ -170,6 +198,15 @@ try {
   process.stdout.on('error', () => {});
 } catch {
   /* 极老的 Node 可能没有 on()：无所谓，上面的 try/catch 已兜住同步写 */
+}
+
+/**
+ * 逐请求日志：**只**写 `ops.log`，不写 stderr。
+ * 诊断仍然需要它（"这次 fs op 到底有没有到守护"只能靠这行回答），但它不该参与生命周期历史，
+ * 也不该撑大只在下次启动才回卷的 `launch-stderr.log`。
+ */
+function logOp(...parts) {
+  appendBounded(OPS_LOG_FILE, `[daemon pid=${process.pid} ${new Date().toISOString()}] ${parts.join(' ')}\n`);
 }
 
 // ── 环境只捕获一次（语义 #9）──────────────────────────────────────────────────
@@ -955,7 +992,7 @@ const server = net.createServer((socket) => {
         });
         continue;
       }
-      log(`recv op=${req?.op} id=${req?.id} key=${req?.key ?? '-'} peer=${peer}`);
+      logOp(`recv op=${req?.op} id=${req?.id} key=${req?.key ?? '-'} peer=${peer}`);
       handle(req).then(write, (e) => write({ id: req?.id ?? null, ok: false, error: e?.message ?? String(e) }));
     }
   });

@@ -14,7 +14,7 @@
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.12.3** · 开发依据 DSH **0.3.0-alpha.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.12.4** · 开发依据 DSH **0.3.0-alpha.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -384,7 +384,7 @@ v5 的两条改动：
 
 ## 兼容性
 
-- **DSH**：最低要求 **`>=0.3.0-alpha.1`**（下限 = 本机实测通过的版本；0.12.3 起抬到该版本，0.3.0-alpha.1 之前的宿主不再声明支持）。
+- **DSH**：最低要求 **`>=0.3.0-alpha.1`**（下限 = 本机实测通过的版本；0.12.3 起抬到该版本，0.12.4 补齐该版本标准 preset 的能力面，0.3.0-alpha.1 之前的宿主不再声明支持）。
   宿主真正执行的兼容门是 **`engines.dsh`**（rc/alpha 语义按 semver 实算，过期不会导致静默禁用）；
   `dsh.compatibility.dshReleases` 只是**声明**、宿主不校验。
 - **平台**：Windows + WSL2；macOS / Linux 不适用，WSL1 不支持。
@@ -458,7 +458,11 @@ npm run banner
 # 契约门禁（方法表 host≡client、bundle 同步、i18n 中英逐键相等/无重复、静态 t() 键可达、工具清单≡注册≡README 表）
 node --experimental-strip-types scripts/check-contract.ts
 
-# 一次性跑完全部门禁（语法 + 契约 + 类型 + 测试）
+# preset 对读门禁（`wsl` preset 的静态拷贝 vs 宿主里真实的 standard.patch.yml：行集/顺序/config 键/`!!js`）
+# 解析不到 yml ⇒ 明确 SKIP（未检出 ≠ 通过）；指真路：--yml <desktop>/node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml
+node --experimental-strip-types scripts/check-preset-parity.ts
+
+# 一次性跑完全部门禁（语法 + 契约 + preset 对读 + banner + 类型 + 测试）
 npm run verify
 
 # 真实 WSL /mnt 读桥探针（可复现；会启动守护，需 WSL 侧可用）
@@ -503,6 +507,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 ## 更新日志与许可
 
+- **0.12.4（2026-12-12）在 0.3.0-alpha.1 上把"兼容"做到"能力对等"**：`wsl` preset 的静态拷贝补齐 0.3.0-alpha.1 标准的漂移——不再写死 `tool-fs.applyPatch: false`（**`apply_patch` 回来了**）、补 `tool-cordis`（`cordis_inspect`）与 `tool-document`（`document_*`）、`skill-filesystem.customSkillDirs` 注册期解析（`dsh-doc` / `dsh-upgrade-plugin` 回来了）、`tool-subagent-control.interrupt: false`（不再比标准模式多一个 `interrupt_agent`）、`tool-plugin-manager` 用与上游相同的 `!!js "!ctx.get('profileContext')"`（preset 19 → 21 行）。新增**反向断言**：`npm run check:preset` 读宿主真实的 `standard.patch.yml` 逐行/逐 config 键对读（负例可抓回 `applyPatch:false` 这类漂移；缺 yml 时明确 SKIP、不静默当绿；已进 `verify`）+ 注册期 `readDocument('standard')` 自检把漂移写进 `startup.log` / `wsl_status`。同时把逐请求日志拆到 `ops.log`（原来 13MB 的 `launch-stderr.log`，且把 256KB `daemon.log` 里的启动/自退历史冲掉）。验证证据：[docs/2026-12-12-dsh-0.3.0-alpha.1-strengthening.md](docs/2026-12-12-dsh-0.3.0-alpha.1-strengthening.md)
 - **0.12.3（2026-12-12）适配 DSH 0.3.0-alpha.1**：`engines.dsh` 抬到 **`>=0.3.0-alpha.1`**（下限 = 实测通过版本），`dsh.devBaseline` / `dsh.compatibility.dshReleases` 同步；Node 下限跟随 0.3.0-alpha.1 的硬要求（Windows ≥24.22.3、WSL 侧 ≥26.13.1）。按 0.2.2-rc.5→0.3.0-alpha.1 的升级指南逐条对读（exec-host 改名、tool-call-parent、cordis emit 错误隔离、client 包动态化、React 19、slot 标准 props、session-panel activities）：宿主面无可执行断裂，改动只有元数据与文档。验证证据：[docs/2026-12-12-dsh-0.3.0-alpha.1-adaptation.md](docs/2026-12-12-dsh-0.3.0-alpha.1-adaptation.md)
 - **0.12.2（2026-11-25）兼容口径对齐**：`engines.dsh` 由 `>=0.2.2-rc.2` 抬到 **`>=0.2.2-rc.5`**（下限取实测版本；`engines.dsh` 是宿主唯一真正校验的字段，`dsh.compatibility.dshReleases` 宿主不读）；README 兼容性一节同步。此前 0.4.0–0.12.1 各版未在此表逐条记录，逐版历史以 [tag](https://github.com/mozhuanzuojing/dsh-remote-wsl/tags) 为准，本表自 0.12.2 起恢复维护。
 - **0.3.20（2026-11-05）适配 DSH 0.2.2-rc.1**：`list_agents` 已并入 `dsh-tool-subagent-control` 主包（原 `/list-agents` 子路径被上游删除，保留会让整份 WSL preset 判为 broken）；`dsh-tool-subagent` 的 `modelSelectionSettings` 改名 `modelSelection` + `modelDiscovery`；补齐 0.2.2 的 `fs.patchText` / `fs.deleteFile` / `fs.moveFile`（WSL fs provider + UNC 桥，守护协议 v4），编辑/补丁改为 CRLF 规范化后匹配并按原行尾写回；`tool-fs` 仍按上游标准默认 `applyPatch: false`；内置 preset 的 plan-mode 提示与 0.2.2 标准 preset 对齐。根因、对照与验证证据：[docs/2026-11-05-dsh-0.2.2-adaptation.md](docs/2026-11-05-dsh-0.2.2-adaptation.md)

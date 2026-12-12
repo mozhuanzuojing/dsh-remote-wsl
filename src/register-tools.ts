@@ -647,11 +647,23 @@ uname -m
           daemonLine = `not running（${dstat.kind}: ${dstat.error}）`;
         }
         const ps = presetStatus();
+        // 内置技能目录解析不到 ⇒ `dsh-doc` / `dsh-upgrade-plugin` 在 WSL 会话里没有，这是**可观测的降级**，
+        // 不是"无所谓"：必须出现在状态行里，否则用户只会觉得"WSL 里少了个技能"却无从归因。
+        const skillsNote = Array.isArray(ps.skills)
+          ? `，内置技能目录=已解析（${ps.skills.length}）`
+          : '，内置技能目录未解析到（dsh-doc / dsh-upgrade-plugin 缺失）';
+        // 与 standard 的行集漂移（运行时自检；发布前门禁见 scripts/check-preset-parity.ts）。
+        // 三种结局分开写：没自检 ≠ 一致 —— 否则"没跑过"会被读成"没问题"。
+        const driftNote = ps.drift
+          ? `；⚠️ 与 standard 行集漂移：${ps.drift}`
+          : ps.driftChecked
+            ? '；与 standard 行集一致'
+            : '；漂移自检未执行（宿主不提供 readDocument）';
         const presetLine =
           ps.phase === 'registered'
             ? ps.broken
               ? `注册但 broken（UI 不可选）：${String(ps.broken).replace(/\n/g, ' | ')}`
-              : `已注册（id=wsl，plugins=${ps.plugins}）`
+              : `已注册（id=wsl，plugins=${ps.plugins}${skillsNote}${driftNote}）`
             : ps.phase === 'failed'
               ? `注册失败：${ps.broken ?? 'unknown'}`
               : ps.phase === 'unavailable'
