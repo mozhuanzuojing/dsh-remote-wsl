@@ -7,7 +7,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { join } from 'node:path';
+
 import { presetDrift, presetDriftSevere, presetDriftSummary, parseEntryList } from '../src/preset-parity.ts';
+import { pickBundledSkillDir } from '../src/preset.ts';
 
 /** standard 的最小样本（真实 yml 的形状：tool-bash/pwsh/tool-fs/tool-fs-search + 组）。 */
 function standard() {
@@ -110,4 +113,49 @@ test('parseEntryList：!!js 保留为 __jsExpr，不求值（求值需要宿主 
 
 test('parseEntryList：非 entry-list ⇒ 明确抛错（不返回半截）', async () => {
   await assert.rejects(() => parseEntryList('just-a-scalar\n'), /did not parse as an entry list/);
+});
+
+test('pickBundledSkillDir：版本与宿主不符的副本要被跳过（不是"能解到就用"）', () => {
+  // 场景：在别的项目目录里跑，`process.cwd()` 那条锚点解到了那个项目里的同名包（0.2.2-rc.5）。
+  const resolved: Record<string, string | null> = {
+    'anchor:self': null,
+    'anchor:cwd': '/other/project/node_modules/@deepseek-ai/dsh-agent-preset/package.json',
+    'anchor:exe': '/desktop/app.asar/dsh/node_modules/@deepseek-ai/dsh-agent-preset/package.json',
+  };
+  const versions: Record<string, string> = {
+    '/other/project/node_modules/@deepseek-ai/dsh-agent-preset/package.json': '0.2.2-rc.5',
+    '/desktop/app.asar/dsh/node_modules/@deepseek-ai/dsh-agent-preset/package.json': '0.3.0-alpha.1',
+  };
+  const dirs = pickBundledSkillDir({
+    anchors: ['anchor:self', 'anchor:cwd', 'anchor:exe'],
+    hostVersion: '0.3.0-alpha.1',
+    resolvePkg: (a) => resolved[a] ?? null,
+    isDir: () => true,
+    readVersion: (p) => versions[p] ?? null,
+  });
+  // 用 path.join 拼期望值：Windows 上是反斜杠（判据本身用 path.join，跨平台）
+  assert.deepEqual(dirs, [join('/desktop/app.asar/dsh/node_modules/@deepseek-ai/dsh-agent-preset', 'skills')]);
+  assert.match(String(dirs), /app\.asar/, '必须选宿主自己那份，不是在别处解析到的旧副本');
+});
+
+test('pickBundledSkillDir：宿主版本读不到时放行（不能因为诊断不到就连技能一起丢）', () => {
+  const dirs = pickBundledSkillDir({
+    anchors: ['a'],
+    hostVersion: null,
+    resolvePkg: () => '/x/node_modules/@deepseek-ai/dsh-agent-preset/package.json',
+    isDir: () => true,
+    readVersion: () => '0.3.0-alpha.1',
+  });
+  assert.deepEqual(dirs, [join('/x/node_modules/@deepseek-ai/dsh-agent-preset', 'skills')]);
+});
+
+test('pickBundledSkillDir：目录不存在/全部解析不到 ⇒ null（不猜路径）', () => {
+  assert.equal(
+    pickBundledSkillDir({ anchors: ['a'], hostVersion: null, resolvePkg: () => '/x/pkg.json', isDir: () => false, readVersion: () => 'v' }),
+    null,
+  );
+  assert.equal(
+    pickBundledSkillDir({ anchors: ['a', 'b'], hostVersion: 'v', resolvePkg: () => null, isDir: () => true, readVersion: () => 'v' }),
+    null,
+  );
 });
