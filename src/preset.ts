@@ -45,7 +45,7 @@ import path from 'node:path';
 
 import { normalizeConfig } from './config.ts';
 import { registerWslVariants } from './variant-register.ts';
-import { parseEntryList, presetDrift, presetDriftSummary } from './preset-parity.ts';
+import { parseEntryList, presetDrift, presetDriftSevere, presetDriftSummary } from './preset-parity.ts';
 export const name = 'dsh-remote-wsl-preset';
 export const inject = [];
 
@@ -69,7 +69,10 @@ export const WSL_PRESET_ID = 'wsl';
  * @returns 内置技能目录（绝对路径），解析不到时为 null
  */
 export function bundledSkillDirs() {
-  const anchors = [import.meta.url, path.join(process.cwd(), 'noop.js')];
+  // 只用**本模块**自己的锚点。早前版本还试过 `process.cwd()`，那是个真风险：宿主在别的项目目录里
+  // 解析插件时，`process.cwd()` 会 resolve 到**那个项目**里的同名包（别的版本、别的 skills/），
+  // 于是"技能目录"指向一份与当前宿主无关的内容。宁可退化成"不写这一行"，也不猜。
+  const anchors = [import.meta.url];
   for (const anchor of anchors) {
     try {
       const require = createRequire(anchor);
@@ -253,12 +256,26 @@ export function buildWslPresetPlugins(cfg, opts = {}) {
  * 注册状态（内存态，供 `wsl_status` 这类宿主工具读取；不影响行为）。
  * `skills` = 解析到的内置技能目录（null = 解析不到，WSL preset 少 `dsh-doc` / `dsh-upgrade-plugin`）。
  */
-export const presetState = { phase: 'idle', plugins: 0, broken: null, skills: null, drift: null, driftChecked: false };
+export const presetState = {
+  phase: 'idle',
+  plugins: 0,
+  broken: null,
+  skills: null,
+  drift: null,
+  /** `drift` 是否到了"值得告警"的级别（缺行/包名不同）；多行/顺序只记录。 */
+  driftSevere: false,
+  driftChecked: false,
+  /** 没自检/自检失败时的**具体原因**（不许让"没跑过"与"宿主不支持"共用一个说法）。 */
+  driftReason: null,
+};
 
 /** @returns 当前 preset 注册状态快照。 */
 export function presetStatus() {
   return { ...presetState };
 }
+
+/** 自检允许等多久（有界，避免诊断把状态行拖成"永远未执行"）。 */
+const DRIFT_TIMEOUT_MS = 10000;
 
 /**
  * 运行时反向断言：读回宿主 **standard preset** 的 composition，与本次注册的 plugins 比一次行集。
@@ -274,14 +291,24 @@ export function presetStatus() {
  */
 async function checkStandardDrift(presets, plugins) {
   if (typeof presets?.readDocument !== 'function') {
-    return { checked: false, summary: null, reason: '宿主不提供 agentPresets.readDocument' };
+    return { checked: false, summary: null, severe: false, reason: '宿主不提供 agentPresets.readDocument' };
   }
-  const doc = await presets.readDocument('standard');
+  // 有界等待：readDocument 挂住时不能让"自检"永远停在未执行 —— 那样状态行看起来像"宿主不支持"，
+  // 而真实原因是"它没回来"。超时也带原因下去（见 reason）。
+  let timer;
+  const doc = await Promise.race([
+    Promise.resolve(presets.readDocument('standard')),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`readDocument 超过 ${DRIFT_TIMEOUT_MS}ms 未返回`)), DRIFT_TIMEOUT_MS);
+      if (typeof timer?.unref === 'function') timer.unref();
+    }),
+  ]).finally(() => clearTimeout(timer));
   const text = typeof doc === 'string' ? doc : doc?.content;
   if (typeof text !== 'string' || text.trim() === '') {
-    return { checked: false, summary: null, reason: 'standard 的 composition 读不到内容' };
+    return { checked: false, summary: null, severe: false, reason: 'standard 的 composition 读不到内容' };
   }
-  return { checked: true, summary: presetDriftSummary(presetDrift(await parseEntryList(text), plugins)), reason: null };
+  const drift = presetDrift(await parseEntryList(text), plugins);
+  return { checked: true, summary: presetDriftSummary(drift), severe: presetDriftSevere(drift), reason: null };
 }
 
 export function apply(ctx, rawConfig = {}) {
@@ -344,17 +371,25 @@ export function apply(ctx, rawConfig = {}) {
             .then((r) => {
               presetState.driftChecked = r.checked;
               presetState.drift = r.summary;
-              // 三种结局都要各写一行：没自检 ≠ 一致，一致 ≠ 漂移。只有漂移才需要动作，但只有
+              presetState.driftSevere = r.severe;
+              presetState.driftReason = r.reason;
+              // 三种结局都要各写一行：没自检 ≠ 一致，一致 ≠ 不同。只有"不同"才需要动作，但只有
               // "写了一行"才能事后证明这条断言这一版到底跑没跑过。
               logStartup(
                 r.checked
                   ? r.summary
-                    ? `WSL preset 与 standard 行集漂移：${r.summary}`
+                    ? `WSL preset 与 standard 行集不同${r.severe ? '' : '（仅多行/顺序，可能来自用户自定义 standard）'}：${r.summary}`
                     : 'WSL preset 与 standard 行集一致（自检通过）'
                   : `WSL preset 漂移自检未执行：${r.reason}`,
               );
             })
-            .catch((e) => logStartup(`WSL preset 漂移自检失败（不影响注册）：${e?.message ?? e}`));
+            .catch((e) => {
+              // 自检失败**必须**和"宿主不支持"分开：否则用户看到"未执行（宿主不提供 readDocument）"，
+              // 而真实原因是它抛了/超时了 —— 那是把根因藏起来的写法。
+              presetState.driftChecked = false;
+              presetState.driftReason = `自检失败：${e?.message ?? e}`;
+              logStartup(`WSL preset 漂移自检失败（不影响注册）：${e?.message ?? e}`);
+            });
           // 2026-10-30：为 roster 中健康的基础模式生成 wsl-<mode> 变体。失败只记录，不影响
           // 现有 `wsl` preset（用户仍可用标准 WSL 世界）。
           void registerWslVariants(presets, logStartup).then((result) => {

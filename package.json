@@ -50,6 +50,7 @@
     "check": "node --experimental-strip-types scripts/check-syntax.ts",
     "check:contract": "node --experimental-strip-types scripts/check-contract.ts",
     "check:preset": "node --experimental-strip-types scripts/check-preset-parity.ts",
+    "check:preset:strict": "node --experimental-strip-types scripts/check-preset-parity.ts --required",
     "typecheck": "tsc -p tsconfig.json",
     "verify": "npm run check && npm run check:contract && npm run check:preset && npm run check:banner && npm run typecheck && npm test",
     "build": "node build.ts",

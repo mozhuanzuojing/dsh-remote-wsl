@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { presetDrift, presetDriftSummary, parseEntryList } from '../src/preset-parity.ts';
+import { presetDrift, presetDriftSevere, presetDriftSummary, parseEntryList } from '../src/preset-parity.ts';
 
 /** standard 的最小样本（真实 yml 的形状：tool-bash/pwsh/tool-fs/tool-fs-search + 组）。 */
 function standard() {
@@ -78,6 +78,29 @@ test('顶层顺序变了 ⇒ 单独报（顺序 = 工具目录顺序，也算漂
   const drift = presetDrift(standard(), rows);
   assert.equal(drift.orderMismatch, true);
   assert.match(String(presetDriftSummary(drift)), /顶层顺序不同/);
+});
+
+test('包名/子路径变了（id 不变）⇒ 报出来（这正是 0.2.2 那次漂移的形态）', () => {
+  // 上游把 `…/list-agents` 子路径并回主包时，**id 没变、只有 name 变** —— 只比 id 的判据对它是瞎的。
+  const rows = standard().map((row) =>
+    row.id === 'tool-jobs' ? { ...row, name: '@deepseek-ai/dsh-tool-jobs/legacy-subpath' } : row,
+  );
+  const drift = presetDrift(rows, wsl());
+  assert.equal(drift.missing.length, 0, 'id 还在，不该报缺行');
+  assert.equal(drift.renamed.length, 1);
+  assert.match(String(presetDriftSummary(drift)), /包名不同 tool-jobs/);
+});
+
+test('声明改名的行（tool-fs-search⇒search-wsl）不报"包名不同"', () => {
+  const drift = presetDrift(standard(), wsl());
+  assert.deepEqual(drift.renamed, []);
+});
+
+test('severity 分级：缺行/包名不同=告警；多行/顺序不同=只记录（用户可能自定义过 standard）', () => {
+  assert.equal(presetDriftSevere(presetDrift(standard(), wsl())), false);
+  assert.equal(presetDriftSevere(presetDrift(standard(), wsl().filter((r) => r.id !== 'tool-jobs'))), true);
+  const extraOnly = presetDrift(standard(), [...wsl(), { id: 'x-extra', name: 'x' }]);
+  assert.equal(presetDriftSevere(extraOnly), false, '多一行不该升级成告警');
 });
 
 test('parseEntryList：!!js 保留为 __jsExpr，不求值（求值需要宿主 realm）', async () => {

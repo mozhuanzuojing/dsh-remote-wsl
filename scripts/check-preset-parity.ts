@@ -37,6 +37,22 @@ const argOf = (name) => {
 };
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const QUIET = argv.includes('--quiet');
+/**
+ * `DSH_PRESET_YML_REQUIRED=1` ⇒ SKIP 视为失败。
+ * 为什么要这个开关：本仓的 `check-syntax` / `check-contract` 是**零依赖**门禁（不需要 `npm install`），
+ * 而这个门禁要读装好的 dsh 与 js-yaml ⇒ 干净 clone 上它只能 SKIP。默认 SKIP 可接受（发布流程里显式
+ * 指路），但 CI 里"没跑过"绝不能被读成"通过"，所以给一个能把 SKIP 变红的开关。
+ */
+const SKIP_IS_FAILURE = argv.includes('--required') || process.env.DSH_PRESET_YML_REQUIRED === '1';
+/** 环境不满足 ⇒ 明确 SKIP（不是通过）；`DSH_PRESET_YML_REQUIRED=1` 时升级为失败。 */
+function skip(message) {
+  console.log(`SKIP ${message}`);
+  if (SKIP_IS_FAILURE) {
+    console.error('FAIL DSH_PRESET_YML_REQUIRED=1 ⇒ 未检出即失败（不允许把"没跑过"当通过）');
+    process.exit(1);
+  }
+  process.exit(0);
+}
 
 const fails = [];
 const passes = [];
@@ -53,7 +69,10 @@ function locateYml() {
     const p = resolve(explicit);
     return existsSync(p) ? { path: p, how: '显式指定' } : { error: `--yml 指向的文件不存在：${p}` };
   }
-  const bases = [import.meta.url, pathToFileURL(join(process.cwd(), 'noop.js')).href];
+  // 只用本仓自己的锚点：`process.cwd()` 锚点在"在别的项目目录里跑本脚本"时会 resolve 到**别处**的
+  // dsh-web-app（其它版本/别的工作区），读到的 yml 就不是这台宿主的真值 —— 那种"对了个错的文件"的绿
+  // 比不跑更坏。解不到就 SKIP，让人显式 --yml。
+  const bases = [import.meta.url];
   for (const base of bases) {
     try {
       const require = createRequire(base);
@@ -72,12 +91,19 @@ function locateYml() {
 
 const located = locateYml();
 if (located.error) {
-  console.log(`SKIP ${located.error}`);
-  process.exit(0);
+  skip(located.error);
 }
 
 // ── 解析（与 variant-register 同一方言：JSON_SCHEMA + `!!js` 类型）────────────────
-const ns = await import('js-yaml');
+// js-yaml 走 optional-import 纪律（与 `variant-register` 同款）：依赖没装时**明确 SKIP**，
+// 不能把 ERR_MODULE_NOT_FOUND 抛成非零退出 —— 那会让"没装依赖"看起来像"对读失败"，
+// 也会破坏本仓"语法/契约门禁零依赖"的承诺（干净 clone 上 `npm run verify` 直接红）。
+let ns;
+try {
+  ns = await import('js-yaml');
+} catch (e) {
+  skip(`js-yaml 未安装（先 \`npm install\` 才能做对读）⇒ SKIP，不是通过：${e?.message ?? e}`);
+}
 const load = ns.load ?? ns.default?.load;
 const Type = ns.Type ?? ns.default?.Type;
 const JsonSchema = ns.JSON_SCHEMA ?? ns.default?.JSON_SCHEMA;
@@ -124,21 +150,26 @@ const WSL = buildWslPresetPlugins({ distro: 'ParityDistro', wslHome: '/home/u', 
 const { RENAMED, INTENTIONALLY_ABSENT, presetDrift, flattenRows, rowId } = parity;
 const drift = presetDrift(STANDARD, WSL);
 
-must(!drift.orderMismatch, '顶层行 id 序列与 standard 一致（除声明搬进 wsl-world 组的行）', `standard=[${drift.standardTop.join(', ')}] wsl=[${drift.wslTop.join(', ')}]`);
+must(!drift.orderMismatch, '顶层行 id 序列与 standard 一致（含组；除声明搬进 wsl-world 组的行）', `standard=[${drift.standardTop.join(', ')}] wsl=[${drift.wslTop.join(', ')}]`);
 must(drift.missing.length === 0, 'standard 的每一行都在 wsl preset 里（含声明的替换）', `缺失：${drift.missing.join(', ')}`);
+// 包名/子路径（0.2.2 那次 `…/list-agents` 子路径并回主包，id 不变、只有 name 变 ⇒ 只比 id 会全绿）
+must(drift.renamed.length === 0, '每一行的包名/子路径与 standard 一致（id 不变的改名也要抓）', `不同：${drift.renamed.join('；')}`);
 must(drift.extra.length === 0, 'wsl preset 没有 plan 外的行', `多出：${drift.extra.join(', ')}`);
 
 const standardFlat = flattenRows(STANDARD);
 const wslById = new Map(flattenRows(WSL).map((row) => [rowId(row), row]));
 
 // 3) 配置与 disabled 一致（漂移的通用捕手）
+// 单行值**逐字**比：工具名/开关名拼错、把 `false` 写成 `"false"`，都必须被抓。
+// 多行文本（plan-mode 的 section 之类）只做"空白语义"归一：换行/缩进/尾空格不算漂移，措辞变了才算。
+const normText = (s) => (s.includes('\n') ? s.trim().replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n\n') : s);
 const norm = (v) => {
   if (v && typeof v === 'object' && typeof v.__jsExpr === 'string') return { __jsExpr: v.__jsExpr };
   if (v && typeof v === 'object' && !Array.isArray(v)) {
     return Object.fromEntries(Object.keys(v).sort().map((k) => [k, norm(v[k])]));
   }
   if (Array.isArray(v)) return v.map(norm);
-  return typeof v === 'string' ? v.trim().replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n\n') : v;
+  return typeof v === 'string' ? normText(v) : v;
 };
 const same = (a, b) => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
 

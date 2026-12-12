@@ -136,8 +136,8 @@ const LOG_FILE = path.join(STATE_DIR, 'daemon.log'); // 日志共享（有界 + 
  * 为什么必须分开（2026-12-12 实测）：`recv op=…` 原来和生命周期行挤同一个 256KB 有界文件，
  * 一次会话几千个 fs op 就能把启动/自退/拒绝这些**事后唯一能查的行**冲掉；同一份逐请求日志还会
  * 经 stderr 落进 `launch-stderr.log`，而那个文件只在**下次起守护前**才回卷，实测一天攒到 13MB /
- * 14.7 万行。拆开后：生命周期行留在 daemon.log / stderr（可长期增长地读），逐请求行进 ops.log
- * （自己按 256KB 回卷），两边都不再互相淹没。
+ * 14.7 万行。拆开后：生命周期行留在 daemon.log / stderr（读它=读历史），逐请求行进 ops.log
+ * （自己按上限回卷），两边都不再互相淹没。
  */
 const OPS_LOG_FILE = path.join(STATE_DIR, 'ops.log');
 
@@ -204,9 +204,11 @@ try {
  * 逐请求日志：**只**写 `ops.log`，不写 stderr。
  * 诊断仍然需要它（"这次 fs op 到底有没有到守护"只能靠这行回答），但它不该参与生命周期历史，
  * 也不该撑大只在下次启动才回卷的 `launch-stderr.log`。
+ * 上限给 1MB（生命周期那份是 256KB）：一行 ~80 字节 ⇒ 约 1.3 万条 op，够覆盖一次文件密集回合
+ * （历史实测 1106 次/回合），又仍然有界。
  */
 function logOp(...parts) {
-  appendBounded(OPS_LOG_FILE, `[daemon pid=${process.pid} ${new Date().toISOString()}] ${parts.join(' ')}\n`);
+  appendBounded(OPS_LOG_FILE, `[daemon pid=${process.pid} ${new Date().toISOString()}] ${parts.join(' ')}\n`, 1024 * 1024);
 }
 
 // ── 环境只捕获一次（语义 #9）──────────────────────────────────────────────────

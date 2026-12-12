@@ -9,12 +9,12 @@
 | F1 | `connect EADDRINUSE 127.0.0.1:8731` 里的 **EADDRINUSE 不是"目的端口被占"**，是 Windows 给这条出站连接分配不到**本地临时端口**（WinError 10048） | Node 错误串形如 `<syscall> <code> <address>:<port>`；连接阶段失败 ⇒ 一字节未发。上游同类实践：selenium 里"Rescue and retry EADDRINUSE to work around connect(2) errors on Windows"，注释直指 ephemeral ports / `MaxUserPort` |
 | F2 | Windows 动态端口范围 = 49152–65535 = **16384 个**；`TcpTimedWaitDelay` 未设置 ⇒ 默认 **120s** | `netsh int ipv4 show dynamicport tcp`；注册表 `Tcpip\Parameters` |
 | F3 | 插件旧实现**每 op 一条 TCP 连接**（`tcpCall`：connect → 收到回包 → `destroy`） | `src/daemon-protocol.ts` `tcpCall` |
-| F4 | 一次文件密集回合实测 **1106 次 `op=fs` / 8.3 秒**（峰值 165/s），客户端主动关闭（守护日志每个 RPC 一对 `recv op=fs` + `客户端断开`） | `~/.dsh/remote-wsl/daemon.log` |
+| F4 | 一次文件密集回合实测 **1106 次 `op=fs` / 8.3 秒**（峰值 165/s），客户端主动关闭（守护日志每个 RPC 一对 `recv op=fs` + `客户端断开`） | `~/.dsh/remote-wsl/daemon.log`（**0.12.4 起逐请求行搬到 `ops.log`**，daemon.log 只留生命周期；数 RPC 请看 ops.log） |
 | F5 | 1200 次 connect→destroy 后，Windows 侧到 8731 的 **TIME_WAIT = 4058**，全机 TIME_WAIT 5484 | `_tmp/churn.ts` + `Get-NetTCPConnection` |
 | F6 | 16384 ÷ 120s ≈ **137 连接/秒** ⇒ 持续 130+/s 两分钟就把池子打光；此后全机新建连接拿 `EADDRINUSE`，两分钟后自愈（= "有时候报错、状态正常"） | F2+F4+F5 算术 |
 | F7 | 守护**从未参与**这次失败：status/doctor 只做一次握手（5ms 通过），失败发生在宿主进程的 socket 分配阶段 | `wsl_daemon status`；错误来自 `net.connect` |
 | F8 | WSL 世界里的 `grep`/`glob` **已经是"一帧扫一棵树"**（`{op:'search'}` → 守护内 rg/fd） | `src/search-tool.ts`、`src/search-rpc.ts`；单帧实测 grep 整棵树 1936ms / glob 128ms |
-| F9 | 但标准 preset 的 UNC 会话里，宿主自带 grep/glob 走 Windows ripgrep + 9P，**守护 RPC 增量 = 0** ⇒ "扫树下推"对这类会话**没接线** | 对该 UNC 路径跑 grep/glob，`daemon.log` 的 `recv op=search` 计数不变 |
+| F9 | 但标准 preset 的 UNC 会话里，宿主自带 grep/glob 走 Windows ripgrep + 9P，**守护 RPC 增量 = 0** ⇒ "扫树下推"对这类会话**没接线** | 对该 UNC 路径跑 grep/glob，`ops.log` 的 `recv op=search` 计数不变（0.12.4 前该行在 daemon.log） |
 | F10 | `op=fs` 的每次调用（读一个 UNC 文件 = 3 条 RPC）才是这条通路的真实成本 | 读一个 149 行文件 → `op=fs` +3 |
 
 ## 2. 改动

@@ -67,10 +67,11 @@ test('0.2.2：tool-subagent 使用 modelSelection + modelDiscovery，不再用 m
 });
 
 test('0.3.0-alpha.1：tool-fs 不显式写 applyPatch（跟随上游 `applyPatch ?? edit`）', () => {
-  const row = byId('tool-fs');
   // 0.2.2 的拷贝写死 false，而 0.3.0-alpha.1 的 standard 不再显式写（= 跟随 edit=true）
   // ⇒ 写死 false 会让 WSL preset 比标准模式**少** apply_patch。provider 的 patchText 已可用。
-  assert.equal(row.config, undefined, 'tool-fs 不该再写死 applyPatch，否则退回"少一个工具"的漂移');
+  // 只钉 applyPatch 这一个键（不是整个 config）：将来给 tool-fs 加别的键不该让这条测试误红。
+  const config = (byId('tool-fs').config ?? {}) as Record<string, unknown>;
+  assert.equal('applyPatch' in config, false, 'tool-fs 不该再写死 applyPatch，否则退回"少一个工具"的漂移');
 });
 
 test('0.3.0-alpha.1：tool-subagent-control 关掉 interrupt（standard 同样关）', () => {

@@ -373,7 +373,7 @@ v5 的两条改动：
 - **Windows 侧诊断**：`%USERPROFILE%\.dsh\remote-wsl\startup.log`（preset 注册 / 启动诊断，宿主侧写入）。
 - **WSL 侧状态目录**：`$wslHome/.dsh/remote-wsl/`
   - `daemon.<slot>.json` / `daemon.<slot>.token`（0600，按槽位分文件）
-  - `daemon.log`、`launch-stderr.log`、`launch.<slot>.sh`（一次性启动脚本，正常启动后清理）
+  - `daemon.log`（**生命周期**：启动/自退/拒绝，256KB 回卷）、`ops.log`（**逐请求** `recv op=…`，1MB 回卷；数 RPC 看这个）、`launch-stderr.log`、`launch.<slot>.sh`（一次性启动脚本，正常启动后清理）
 - **面板最近目录**：浏览器 `localStorage['dsh-remote-wsl.recent']`（按发行版分组，最多 8 条）。
 - **WSL 版本 pin**：`$wslHome/.dsh/.desktop-version-pin`。
 - **凭据**：WSL 的 `~/.dsh/.credentials.yaml`。Windows 的 `%USERPROFILE%\.dsh` 与它是两份独立副本，**不要跨侧复制**。
@@ -458,9 +458,10 @@ npm run banner
 # 契约门禁（方法表 host≡client、bundle 同步、i18n 中英逐键相等/无重复、静态 t() 键可达、工具清单≡注册≡README 表）
 node --experimental-strip-types scripts/check-contract.ts
 
-# preset 对读门禁（`wsl` preset 的静态拷贝 vs 宿主里真实的 standard.patch.yml：行集/顺序/config 键/`!!js`）
-# 解析不到 yml ⇒ 明确 SKIP（未检出 ≠ 通过）；指真路：--yml <desktop>/node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml
-node --experimental-strip-types scripts/check-preset-parity.ts
+# preset 对读门禁（`wsl` preset 的静态拷贝 vs 宿主里真实的 standard.patch.yml：行集/顺序/包名/config 键/`!!js`）
+# 解析不到 yml ⇒ 明确 SKIP（未检出 ≠ 通过）。**发布前必须跑 strict 并指真路**（SKIP 会变成失败）：
+node --experimental-strip-types scripts/check-preset-parity.ts --required --yml "<desktop>/node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml"
+#（等价物：npm run check:preset:strict -- --yml <同一个路径>；日常 verify 里跑的是宽松版，允许 SKIP）
 
 # 一次性跑完全部门禁（语法 + 契约 + preset 对读 + banner + 类型 + 测试）
 npm run verify
