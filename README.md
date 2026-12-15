@@ -14,7 +14,7 @@
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.12.6**（未发布；npm 线上 0.12.4） · 开发依据 DSH **0.3.0-rc.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.12.7**（未发布；npm 线上 0.12.5） · 开发依据 DSH **0.3.0-rc.2** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -384,7 +384,7 @@ v5 的两条改动：
 
 ## 兼容性
 
-- **DSH**：最低要求 **`>=0.3.0-alpha.1`**（下限 = 本机实测通过的版本；0.12.3 起抬到该版本，0.12.4 补齐该版本标准 preset 的能力面，0.3.0-alpha.1 之前的宿主不再声明支持）。
+- **DSH**：最低要求 **`>=0.3.0-rc.2`**（下限 = 本机实测通过的版本）。抬升轨迹：0.12.3 → `>=0.3.0-alpha.1`、0.12.6 → `>=0.3.0-rc.1`、**0.12.7 → `>=0.3.0-rc.2`**；低于下限的宿主不再声明支持。
   宿主真正执行的兼容门是 **`engines.dsh`**（rc/alpha 语义按 semver 实算，过期不会导致静默禁用）；
   `dsh.compatibility.dshReleases` 只是**声明**、宿主不校验。
 - **平台**：Windows + WSL2；macOS / Linux 不适用，WSL1 不支持。
@@ -508,6 +508,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 ## 更新日志与许可
 
+- **0.12.7（未发布，2026-12-15）兼容下限抬到 DSH `>=0.3.0-rc.2`**：`engines.dsh` / `dsh.devBaseline` / `dsh.compatibility.dshReleases` 同步到 rc.2，README 与 banner 随之重建。按 0.3.0-rc.1、rc.2 两份升级指南逐条对读：**两条都只动 Computer use**（`cua-bundle-retired`：`@deepseek-ai/dsh-cua-bundle` 包与其导出配置被移除，开关改为 profile 的 `ui-cua.enabled`；`cua-native-cleanup`：CUA 相关包从 `packages/experimental/` 移到 `packages/computer-use/`，老目录里的原生构建产物会让 `make clean` 中止）——**与本插件零接触**（插件只做 WSL 执行世界/fs/shell/subprocess/agentPresets/client slot，不依赖任何 CUA 包；两处 `cua` 字样都只是注释）。验证证据：[docs/2026-12-15-dsh-0.3.0-rc.2-adaptation.md](docs/2026-12-15-dsh-0.3.0-rc.2-adaptation.md)
 - **0.12.6（未发布）兼容下限抬到 DSH `>=0.3.0-rc.1`**：宿主已升级；`engines.dsh` 同步，低于该版本会被判 `incompatible-version`。
 - **0.12.5（未发布，待批）修正 0.12.4 里一处错误归因**：`wsl_exec` 的 exit 127 提示原写"最常见原因：`vmIdleTimeout` 空闲停机"，被事主一句"是 wslc 升级重建"当场证伪 ⇒ 改为**列举**停机来源（wslc 升级/重建、`wsl --shutdown`、idle 超时）且**不排名**，并加一条断言禁止再写排名。只有诊断文案变化，无行为变化。
 
