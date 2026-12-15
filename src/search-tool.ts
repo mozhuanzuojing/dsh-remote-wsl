@@ -30,25 +30,44 @@ import { nativeGrep, nativeGlob } from './native-search.ts';
 export const name = 'dsh-remote-wsl-search';
 export const inject = [];
 
-/** `/mnt` 目标优先用 Windows rg 原生搜索；非 /mnt / 无 rg / 出错 → null 回落 WSL 搜索（搜索永不比原来更差）。 */
+/**
+ * `/mnt` 目标优先用 Windows rg 原生搜索。
+ *
+ * 返回 `{ result }`（成功，可能带 warnings —— exit 2 的部分成功也算成功）或 `{ reason }`（原生不可用/失败）。
+ * 失败**原因必须带出去**：2026-12-15 实测，`/mnt` 搜索走了原生但 rg exit 2 → 旧实现 catch→null → 静默回退
+ * 到 WSL 的 9P 扫描（33.6s 后报错）。调用方据此附一行"[search backend] … 已回退"的提示，别让慢回退无声发生。
+ */
 async function tryNativeSearch(kind, path, config, args, exec) {
   try {
-    if (!(await isNativeMountPath(path, config.distro))) return null;
-    if (kind === 'grep') {
-      return await nativeGrep({
-        pattern: String(args.pattern ?? ''),
-        rootLinux: path,
-        fixedString: args.fixed_string === true,
-        ignoreCase: args.ignore_case === true,
-        maxMatches: args.max_matches,
-        signal: exec?.signal,
-      });
-    }
-    return await nativeGlob({ pattern: String(args.pattern ?? ''), rootLinux: path, maxResults: args.max_results, signal: exec?.signal });
+    if (!(await isNativeMountPath(path, config.distro))) return { reason: `挂载校验未通过（${path} 不是可原生映射的 /mnt/<盘符>）` };
+    const r =
+      kind === 'grep'
+        ? await nativeGrep({
+            pattern: String(args.pattern ?? ''),
+            rootLinux: path,
+            fixedString: args.fixed_string === true,
+            ignoreCase: args.ignore_case === true,
+            maxMatches: args.max_matches,
+            signal: exec?.signal,
+          })
+        : await nativeGlob({ pattern: String(args.pattern ?? ''), rootLinux: path, maxResults: args.max_results, signal: exec?.signal });
+    if (!r) return { reason: 'Windows ripgrep(rg.exe) 不可用，或该路径无法映射到盘符' };
+    return { result: r };
   } catch (e) {
     if (e && e.code === 'E_CANCELLED') throw e;
-    return null;
+    return { reason: `原生 ripgrep 失败：${e && e.message ? e.message : String(e)}` };
   }
+}
+
+/** 只有 `/mnt/<盘符>` 目标才「本该」走原生；其它 WSL 路径不尝试原生、也不需要回退提示。 */
+function isNativeCandidatePath(path) {
+  return /^\/mnt\/[A-Za-z](?:\/|$)/.test(String(path ?? ''));
+}
+
+/** 原生不可用、已回退到 WSL 搜索时的一行提示（只在 /mnt 目标上出现）。 */
+function fallbackHint(path, native) {
+  if (!isNativeCandidatePath(path) || !native || native.result) return '';
+  return `\n[search backend] 原生搜索不可用（${native.reason}）；已回退到 WSL 内搜索（/mnt 经 9P，较慢）`;
 }
 
 
@@ -107,8 +126,9 @@ export function resolveSearchRoot(config, rawPath, cwd) {
 export async function searchGrep(config, { pattern, path, fixedString = false, ignoreCase = false, maxMatches, signal } = {}) {
   const config_ = config;
   const args = { pattern, fixed_string: fixedString, ignore_case: ignoreCase, max_matches: maxMatches };
+  const native = await tryNativeSearch('grep', path, config_, args, { signal });
   const r =
-    (await tryNativeSearch('grep', path, config_, args, { signal })) ??
+    native.result ??
     (await createWslRpc(config_).call(
       'search',
       'grep',
@@ -124,7 +144,8 @@ export async function searchGrep(config, { pattern, path, fixedString = false, i
     ));
   const matches = Array.isArray(r?.matches) ? r.matches : [];
   const hints = hintsOf(r);
-  if (matches.length === 0) return `no matches for ${JSON.stringify(String(pattern ?? ''))} in ${path}${hints}`;
+  const fb = fallbackHint(path, native);
+  if (matches.length === 0) return `no matches for ${JSON.stringify(String(pattern ?? ''))} in ${path}${hints}${fb}`;
   // 单行预览裁剪（2026-11-24 实测）：压缩过的 .js 一行就有 35KB，原样回给模型会把一条匹配撑成整段
   // 泄洪（上游 `GREP_MAX_LINE_BYTES` 也是这个意图，只是它按字节裁）。行号与路径仍逐条保留。
   const MAX_LINE_CHARS = 500;
@@ -135,15 +156,16 @@ export async function searchGrep(config, { pattern, path, fixedString = false, i
   const lines = matches.map((m) => `${m.path}:${m.line}: ${clip(m.text)}`);
   const via = r?.backend ? ` via ${r.backend}` : '';
   const head = `${matches.length} match(es) in ${path}${via}${r?.truncated ? ' (truncated)' : ''}`;
-  return `${head}\n${lines.join('\n')}${hints}`;
+  return `${head}\n${lines.join('\n')}${hints}${fb}`;
 }
 
 /** 一次 glob（daemon 侧 `{op:'search', method:'glob'}`），返回给模型看的文本。 */
 export async function searchGlob(config, { pattern, path, maxResults, signal } = {}) {
   const config_ = config;
   const args = { pattern, max_results: maxResults };
+  const native = await tryNativeSearch('glob', path, config_, args, { signal });
   const r =
-    (await tryNativeSearch('glob', path, config_, args, { signal })) ??
+    native.result ??
     (await createWslRpc(config_).call(
       'search',
       'glob',
@@ -151,7 +173,7 @@ export async function searchGlob(config, { pattern, path, maxResults, signal } =
       signal,
     ));
   const files = Array.isArray(r?.files) ? r.files : [];
-  const hint = `${provisionHint(r?.provision)}${warningHint(r)}`;
+  const hint = `${provisionHint(r?.provision)}${warningHint(r)}${fallbackHint(path, native)}`;
   if (files.length === 0) return `no files match ${JSON.stringify(String(pattern ?? ''))} under ${path}${hint}`;
   const via = r?.backend ? ` via ${r.backend}` : '';
   return `${files.length} file(s) under ${path}${via}${r?.truncated ? ' (truncated)' : ''}\n${files.join('\n')}${hint}`;

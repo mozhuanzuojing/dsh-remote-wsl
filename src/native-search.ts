@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { winToLinux, toWindowsPath } from './native-mount.ts';
-import { parseGrepOutput, globToRegExp, GREP_MAX_MATCHES, GLOB_MAX_RESULTS, GLOB_MAX_SCAN } from './search-rpc.ts';
+import { parseGrepOutput, globToRegExp, GREP_MAX_MATCHES, GLOB_MAX_RESULTS, GLOB_MAX_SCAN, PARTIAL_OK_CODES } from './search-rpc.ts';
 
 /** 定位 Windows ripgrep：环境变量覆盖 → DSH 打包的 @vscode/ripgrep-win32-x64 → 从 execPath 上溯。 */
 let rgCache: string | null | undefined;
@@ -154,7 +154,8 @@ export async function nativeGrep(args: { pattern: string; rootLinux: string; fix
   ];
   const r = await runCapture(rg, argv, { maxBytes: 512 * 1024, signal: args.signal });
   if (r.aborted) throw Object.assign(new Error('grep aborted'), { code: 'E_CANCELLED' });
-  if (r.code !== 0 && r.code !== 1) throw new Error(`ripgrep(win) exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
+  // 2 = 有错误（例如个别子目录拒绝访问）但 stdout 仍可能有匹配：收下结果 + 把 stderr 当 warnings（见 search-rpc.PARTIAL_OK_CODES）。
+  if (r.code === null || !PARTIAL_OK_CODES.includes(r.code)) throw new Error(`ripgrep(win) exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
   const limit = Math.max(1, Math.min(Number(args.maxMatches) || GREP_MAX_MATCHES, GREP_MAX_MATCHES));
   const parsed = parseGrepOutput(r.stdout, { truncated: r.truncated, limit });
   const matches = parsed.matches.map((m: any) => ({ path: winToLinux(m.path) ?? m.path, line: m.line, text: m.text }));
@@ -175,7 +176,11 @@ export async function nativeGlob(args: { pattern: string; rootLinux: string; max
   const argv = ['--files', '--hidden', '--no-ignore', ...RG_EXCLUDES, '--', rootWin];
   const r = await runCapture(rg, argv, { maxBytes: 8 * 1024 * 1024, signal: args.signal });
   if (r.aborted) throw Object.assign(new Error('glob aborted'), { code: 'E_CANCELLED' });
-  if (r.code !== 0 && r.code !== 1) throw new Error(`ripgrep(win) --files exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
+  // 2 = 部分成功（个别目录不可读等），stdout 仍可能有文件列表 —— 收下 + warnings。
+  if (r.code === null || !PARTIAL_OK_CODES.includes(r.code)) throw new Error(`ripgrep(win) --files exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
+  const warnings: string[] = [];
+  const se = String(r.stderr ?? '').trim();
+  if (se) warnings.push(`ripgrep(win) --files: ${se.slice(0, 300)}`);
   const re = globToRegExp(pattern);
   const limit = Math.max(1, Math.min(Number(args.maxResults) || GLOB_MAX_RESULTS, GLOB_MAX_RESULTS));
   let listing = r.stdout;
@@ -187,15 +192,15 @@ export async function nativeGlob(args: { pattern: string; rootLinux: string; max
   let scanned = 0;
   for (const absWin of listing.split('\n')) {
     if (absWin.length === 0) continue;
-    if (++scanned > GLOB_MAX_SCAN) return { files, truncated: true, scanned, tool: 'glob', backend: 'rg-files(win)', warnings: [] };
+    if (++scanned > GLOB_MAX_SCAN) return { files, truncated: true, scanned, tool: 'glob', backend: 'rg-files(win)', warnings };
     const absLin = winToLinux(absWin);
     if (absLin === null) continue;
     const rel = path.posix.relative(args.rootLinux, absLin);
     const subject = pattern.includes('/') ? rel : path.posix.basename(rel);
     if (!re.test(subject)) continue;
     files.push(absLin);
-    if (files.length >= limit) return { files, truncated: true, scanned, tool: 'glob', backend: 'rg-files(win)', warnings: [] };
+    if (files.length >= limit) return { files, truncated: true, scanned, tool: 'glob', backend: 'rg-files(win)', warnings };
   }
   files.sort();
-  return { files, truncated: r.truncated || false, scanned, tool: 'glob', backend: 'rg-files(win)', warnings: [] };
+  return { files, truncated: r.truncated || false, scanned, tool: 'glob', backend: 'rg-files(win)', warnings };
 }
