@@ -37,17 +37,26 @@ export const GLOB_MAX_RESULTS = 1000;
 export const GLOB_MAX_SCAN = 50000;
 
 /**
- * grep 家族的**部分成功**退出码：0=有匹配；1=无匹配；2=有错误，但 stdout 仍可能有匹配。
+ * grep/glob 后端可接受的退出码：0=成功；1=无匹配；2=有错误，但 stdout 仍可能已有匹配/文件列表。
  *
- * 为什么把 2 当可接受（2026-12-15 实测，wsl_grep）：搜 `/mnt/d/U8/server-console` 时有一个子目录
- * `.pytest_cache` 拒绝访问 ⇒ rg 退出 2，但 stdout 里有全部匹配。
- *   · 原生 Windows rg：**177ms** 就有结果（却因为 exit 2 被当失败 → 回退）；
- *   · WSL rg（回退后的路）：同样 exit 2，33,658ms 后才抛错。
- * 把 2 当致命错 = 把「有结果 + 有警告」的二态塞进「失败」。正确做法：收下 stdout 的匹配，
- * 把 stderr 原样放进 `warnings` 回给模型（调用方本来就有 warningHint）。
- * 这条对 GNU grep/ugrep 同样成立（它们也用 2 表示错误，同时可能已经输出了匹配）。
+ * 2026-12-15 实测（wsl_grep）：搜 `/mnt/d/U8/server-console` 时一个子目录 `.pytest_cache` 拒绝访问
+ * ⇒ rg 退出 2，但 stdout 里有全部匹配（原生 Windows rg 177ms 就有结果）。若把 2 一律当致命错：
+ * 结果被丢 → 回退 WSL 的 9P 扫描 33,658ms → 又因同一个 2 抛错。
+ *
+ * 但 2 也涵盖**彻底失败**：非法正则、不认 `--null` 的老 grep、路径不存在（stdout 为空）。
+ * 所以 2 只有在 stdout 非空时才算「部分成功」（反面由 {@link isFatalExit2} 判）；stdout 为空必须抛错，
+ * 让 grepOp 的 `isUnsupportedFlag` 候选回退与明确报错都照旧生效。
  */
-export const PARTIAL_OK_CODES = [0, 1, 2];
+export const GREP_ACCEPT_CODES = [0, 1, 2];
+
+/**
+ * 退出码 2 且 stdout 为空 ⇒ 彻底失败（不是部分成功）。调用方必须抛错：
+ *  - grepOp/globOp 才能走 isUnsupportedFlag 换下一个候选（不认 `--null` 的老后端）；
+ *  - 非法正则等错误才不会被伪装成 "no matches"。
+ */
+export function isFatalExit2(code, stdout) {
+  return code === 2 && String(stdout ?? '').trim().length === 0;
+}
 
 const codeOf = (e) => (e && typeof e.code === 'string' ? e.code : null);
 export function searchError(message, code = 'FS_IO_ERROR') {
@@ -392,9 +401,13 @@ export async function grepOp(args) {
       r = await run(backend.command, backend.args, {
         timeoutMs: 60000,
         maxBytes: GREP_MAX_BYTES,
-        okCodes: PARTIAL_OK_CODES,
+        okCodes: GREP_ACCEPT_CODES,
         signal: args?.signal ?? null,
       });
+      // exit 2 + 空 stdout = 彻底失败：抛进 catch，isUnsupportedFlag 的候选回退（不认 --null）才会生效。
+      if (isFatalExit2(r.code, r.stdout)) {
+        throw searchError(`${backend.command} exited 2: ${String(r.stderr ?? '').trim().slice(0, 300)}`);
+      }
     } catch (e) {
       if (isMissingBinary(e)) {
         lastMissing = e;
@@ -567,9 +580,13 @@ export async function globOp(args) {
       const r = await run(candidate.command, candidate.args, {
         timeoutMs: 60000,
         maxBytes: 8 * 1024 * 1024,
-        okCodes: PARTIAL_OK_CODES,
+        okCodes: GREP_ACCEPT_CODES,
         signal: args?.signal ?? null,
       });
+      // exit 2 + 空 stdout = 彻底失败（见 grepOp 同处注释）。
+      if (isFatalExit2(r.code, r.stdout)) {
+        throw searchError(`${candidate.command} exited 2: ${String(r.stderr ?? '').trim().slice(0, 300)}`);
+      }
       stdout = r.stdout;
       truncated = r.truncated;
       backend = candidate.name;

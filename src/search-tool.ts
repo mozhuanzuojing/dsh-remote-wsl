@@ -25,7 +25,7 @@ import { parseUnc, createWslRpc } from './fs-provider.ts';
 import { renderText } from './wsl-io.ts';
 
 import { normalizeConfig, targetProblem } from './config.ts';
-import { isNativeMountPath } from './native-mount.ts';
+import { isNativeMountPath, windowsDriveForMount } from './native-mount.ts';
 import { nativeGrep, nativeGlob } from './native-search.ts';
 export const name = 'dsh-remote-wsl-search';
 export const inject = [];
@@ -33,11 +33,13 @@ export const inject = [];
 /**
  * `/mnt` 目标优先用 Windows rg 原生搜索。
  *
- * 返回 `{ result }`（成功，可能带 warnings —— exit 2 的部分成功也算成功）或 `{ reason }`（原生不可用/失败）。
+ * 返回 `{ result }`（成功，可能带 warnings —— exit 2 但有输出也算部分成功）或 `{ reason }`（原生不可用/失败）；
+ * 非 `/mnt/<盘符>` 目标返回 `{ skipped: true }`（不尝试、不算失败）。
  * 失败**原因必须带出去**：2026-12-15 实测，`/mnt` 搜索走了原生但 rg exit 2 → 旧实现 catch→null → 静默回退
- * 到 WSL 的 9P 扫描（33.6s 后报错）。调用方据此附一行"[search backend] … 已回退"的提示，别让慢回退无声发生。
+ * 到 WSL 的 9P 扫描（33.6s 后报错）。调用方据此附提示，别让慢回退无声发生。
  */
 async function tryNativeSearch(kind, path, config, args, exec) {
+  if (!isNativeCandidatePath(path)) return { skipped: true };
   try {
     if (!(await isNativeMountPath(path, config.distro))) return { reason: `挂载校验未通过（${path} 不是可原生映射的 /mnt/<盘符>）` };
     const r =
@@ -59,15 +61,31 @@ async function tryNativeSearch(kind, path, config, args, exec) {
   }
 }
 
-/** 只有 `/mnt/<盘符>` 目标才「本该」走原生；其它 WSL 路径不尝试原生、也不需要回退提示。 */
+/** 只有 Windows 上的 `/mnt/<盘符>` 目标才「本该」走原生；判据复用 native-mount 的盘符解析（不另写一份正则）。 */
 function isNativeCandidatePath(path) {
-  return /^\/mnt\/[A-Za-z](?:\/|$)/.test(String(path ?? ''));
+  return process.platform === 'win32' && windowsDriveForMount(path) !== null;
 }
 
-/** 原生不可用、已回退到 WSL 搜索时的一行提示（只在 /mnt 目标上出现）。 */
-function fallbackHint(path, native) {
-  if (!isNativeCandidatePath(path) || !native || native.result) return '';
+/** 原生不可用、已回退到 WSL 搜索时的一行提示（非原生目标没有 reason，自然不出现）。 */
+function fallbackHint(native) {
+  if (!native || native.result || !native.reason) return '';
   return `\n[search backend] 原生搜索不可用（${native.reason}）；已回退到 WSL 内搜索（/mnt 经 9P，较慢）`;
+}
+
+/**
+ * 回退到 WSL 搜索；若它也失败，把 native.reason 一并挂进错误。
+ * 2026-12-15 评审：原生原因此前只拼在「回退成功」的结果上，回退本身抛错时又丢了。
+ */
+async function wslFallback(run, native) {
+  try {
+    return await run();
+  } catch (e) {
+    if (!native || !native.reason) throw e;
+    const base = e && e.message ? e.message : String(e);
+    const err = new Error(`${base}\n[search backend] 原生搜索不可用（${native.reason}）；回退到 WSL 内搜索也失败了`);
+    if (e && typeof e.code === 'string') err.code = e.code;
+    throw err;
+  }
 }
 
 
@@ -129,22 +147,26 @@ export async function searchGrep(config, { pattern, path, fixedString = false, i
   const native = await tryNativeSearch('grep', path, config_, args, { signal });
   const r =
     native.result ??
-    (await createWslRpc(config_).call(
-      'search',
-      'grep',
-      {
-        pattern: String(pattern ?? ''),
-        path,
-        fixedString: fixedString === true,
-        ignoreCase: ignoreCase === true,
-        maxMatches,
-        autoInstall: config_.searchAutoInstall !== false,
-      },
-      signal,
+    (await wslFallback(
+      () =>
+        createWslRpc(config_).call(
+          'search',
+          'grep',
+          {
+            pattern: String(pattern ?? ''),
+            path,
+            fixedString: fixedString === true,
+            ignoreCase: ignoreCase === true,
+            maxMatches,
+            autoInstall: config_.searchAutoInstall !== false,
+          },
+          signal,
+        ),
+      native,
     ));
   const matches = Array.isArray(r?.matches) ? r.matches : [];
   const hints = hintsOf(r);
-  const fb = fallbackHint(path, native);
+  const fb = fallbackHint(native);
   if (matches.length === 0) return `no matches for ${JSON.stringify(String(pattern ?? ''))} in ${path}${hints}${fb}`;
   // 单行预览裁剪（2026-11-24 实测）：压缩过的 .js 一行就有 35KB，原样回给模型会把一条匹配撑成整段
   // 泄洪（上游 `GREP_MAX_LINE_BYTES` 也是这个意图，只是它按字节裁）。行号与路径仍逐条保留。
@@ -166,14 +188,18 @@ export async function searchGlob(config, { pattern, path, maxResults, signal } =
   const native = await tryNativeSearch('glob', path, config_, args, { signal });
   const r =
     native.result ??
-    (await createWslRpc(config_).call(
-      'search',
-      'glob',
-      { pattern: String(pattern ?? ''), path, maxResults, autoInstall: config_.searchAutoInstall !== false },
-      signal,
+    (await wslFallback(
+      () =>
+        createWslRpc(config_).call(
+          'search',
+          'glob',
+          { pattern: String(pattern ?? ''), path, maxResults, autoInstall: config_.searchAutoInstall !== false },
+          signal,
+        ),
+      native,
     ));
   const files = Array.isArray(r?.files) ? r.files : [];
-  const hint = `${provisionHint(r?.provision)}${warningHint(r)}${fallbackHint(path, native)}`;
+  const hint = `${provisionHint(r?.provision)}${warningHint(r)}${fallbackHint(native)}`;
   if (files.length === 0) return `no files match ${JSON.stringify(String(pattern ?? ''))} under ${path}${hint}`;
   const via = r?.backend ? ` via ${r.backend}` : '';
   return `${files.length} file(s) under ${path}${via}${r?.truncated ? ' (truncated)' : ''}\n${files.join('\n')}${hint}`;
