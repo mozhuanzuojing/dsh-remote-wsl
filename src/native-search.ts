@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { winToLinux, toWindowsPath } from './native-mount.ts';
-import { parseGrepOutput, globToRegExp, GREP_MAX_MATCHES, GLOB_MAX_RESULTS, GLOB_MAX_SCAN, GREP_ACCEPT_CODES, isFatalExit2 } from './search-rpc.ts';
+import { parseGrepOutput, globToRegExp, GREP_MAX_MATCHES, GLOB_MAX_RESULTS, GLOB_MAX_SCAN, SEARCH_ACCEPT_CODES, isFatalExit2 } from './search-rpc.ts';
 
 /** 定位 Windows ripgrep：环境变量覆盖 → DSH 打包的 @vscode/ripgrep-win32-x64 → 从 execPath 上溯。 */
 let rgCache: string | null | undefined;
@@ -155,7 +155,7 @@ export async function nativeGrep(args: { pattern: string; rootLinux: string; fix
   const r = await runCapture(rg, argv, { maxBytes: 512 * 1024, signal: args.signal });
   if (r.aborted) throw Object.assign(new Error('grep aborted'), { code: 'E_CANCELLED' });
   // 2 = 有错误（如个别子目录拒绝访问）但 stdout 可能已有匹配：只有 stdout 非空才算部分成功（见 search-rpc.isFatalExit2）。
-  if (r.code === null || !GREP_ACCEPT_CODES.includes(r.code)) throw new Error(`ripgrep(win) exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
+  if (r.code === null || !SEARCH_ACCEPT_CODES.includes(r.code)) throw new Error(`ripgrep(win) exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
   if (isFatalExit2(r.code, r.stdout)) throw new Error(`ripgrep(win) exit 2: ${String(r.stderr ?? '').trim().slice(0, 300)}`);
   const limit = Math.max(1, Math.min(Number(args.maxMatches) || GREP_MAX_MATCHES, GREP_MAX_MATCHES));
   const parsed = parseGrepOutput(r.stdout, { truncated: r.truncated, limit });
@@ -178,7 +178,7 @@ export async function nativeGlob(args: { pattern: string; rootLinux: string; max
   const r = await runCapture(rg, argv, { maxBytes: 8 * 1024 * 1024, signal: args.signal });
   if (r.aborted) throw Object.assign(new Error('glob aborted'), { code: 'E_CANCELLED' });
   // 2 = 部分成功（个别目录不可读等），stdout 仍可能有文件列表 —— 只有 stdout 非空才算（见 search-rpc.isFatalExit2）。
-  if (r.code === null || !GREP_ACCEPT_CODES.includes(r.code)) throw new Error(`ripgrep(win) --files exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
+  if (r.code === null || !SEARCH_ACCEPT_CODES.includes(r.code)) throw new Error(`ripgrep(win) --files exit ${r.code}: ${String(r.stderr).slice(0, 300)}`);
   if (isFatalExit2(r.code, r.stdout)) throw new Error(`ripgrep(win) --files exit 2: ${String(r.stderr ?? '').trim().slice(0, 300)}`);
   const warnings: string[] = [];
   const se = String(r.stderr ?? '').trim();

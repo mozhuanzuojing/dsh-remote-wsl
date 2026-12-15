@@ -76,14 +76,29 @@ function fallbackHint(native) {
  * 回退到 WSL 搜索；若它也失败，把 native.reason 一并挂进错误。
  * 2026-12-15 评审：原生原因此前只拼在「回退成功」的结果上，回退本身抛错时又丢了。
  */
-async function wslFallback(run, native) {
+export async function wslFallback(run, native) {
   try {
     return await run();
   } catch (e) {
     if (!native || !native.reason) throw e;
-    const base = e && e.message ? e.message : String(e);
-    const err = new Error(`${base}\n[search backend] 原生搜索不可用（${native.reason}）；回退到 WSL 内搜索也失败了`);
-    if (e && typeof e.code === 'string') err.code = e.code;
+    const suffix = `\n[search backend] 原生搜索不可用（${native.reason}）；回退到 WSL 内搜索也失败了`;
+    // 能改 message 就改**原对象**再抛：name / code / cause / stack 全保留。
+    // （createWslRpc 的 AbortError 是 DOMException：name='AbortError'、数值 code=20，重建 Error 会把这些丢掉。）
+    if (e && typeof e === 'object' && typeof (e as any).message === 'string') {
+      let ok = false;
+      try {
+        (e as any).message = `${(e as any).message}${suffix}`;
+        ok = typeof (e as any).message === 'string' && (e as any).message.includes(suffix);
+      } catch {
+        ok = false; // message 只读（如 DOMException）→ 下面重建并尽量复制 name / code / cause
+      }
+      if (ok) throw e;
+    }
+    const err: any = new Error(`${e && (e as any).message ? (e as any).message : String(e)}${suffix}`, { cause: e });
+    if (e && typeof e === 'object') {
+      if (typeof (e as any).name === 'string') err.name = (e as any).name;
+      if ('code' in e) err.code = (e as any).code;
+    }
     throw err;
   }
 }
