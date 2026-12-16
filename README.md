@@ -14,7 +14,7 @@
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.13.2**（已移除 WSL 文件拖拽；npm 线上仍为 0.13.1，尚未发布） · 开发依据 DSH **0.3.0-rc.2** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.13.2**（已发布到 npm；已移除 WSL 文件拖拽） · 开发依据 DSH **0.3.0-rc.2** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -508,9 +508,9 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 ## 更新日志与许可
 
-- **0.13.2（未发布，2026-12-16）删除右侧栏 WSL 工作区文件拖入对话框**：真实 Desktop 中该拖拽按用户反馈未能稳定工作，用户决定整体删除。恢复到 0.13.0 之前的基线行为：移除 `src/client/client.workspace-drag.*`、React/槽位接线与入口安装、i18n 的 `drag.*` 词条、三组拖拽单测、拖拽契约脚本、截图与拖拽设计与验证文档；`lib/client.js` 重新构建。`0.13.1` 曾发布该功能并做 WSL UNC 路径写法归一化，`0.13.2` 不再包含任何右侧栏文件拖入代码或测试。
-- **0.13.1（已发布到 npm，2026-12-16；0.13.2 撤回其拖拽功能）WSL 路径写法归一化**：为右侧栏 WSL 工作区文件拖入对话框补充 `wsl$`、正/混合斜杠、`\\?\UNC\` 等写法的规范化（该功能在 0.13.2 中整体移除。）
-- **0.13.0（未单独发布，2026-12-16；0.13.2 撤回其拖拽功能）WSL 工作区文件可拖入主对话框**：右侧栏 WSL UNC 文件行拖到 composer 时插入文件引用对象；0.13.1 发布后用户反馈真实 Desktop 无法稳定拖动，该功能已在 0.13.2 删除。
+- **0.13.2（已发布，2026-12-16）删除右侧栏 WSL 工作区文件拖入对话框**：真实 Desktop 中该拖拽按用户反馈未能稳定工作，用户决定整体删除。恢复到 0.13.0 之前的基线行为：移除 `src/client/client.workspace-drag.*`、React/槽位接线与入口安装、i18n 的 `drag.*` 词条、三组拖拽单测、拖拽契约脚本、截图与拖拽设计与验证文档；`lib/client.js` 重新构建。`0.13.1` 曾发布该功能并做 WSL UNC 路径写法归一化，`0.13.2` 不再包含任何右侧栏文件拖入代码或测试。
+- **0.13.1（已发布到 npm，2026-12-16；0.13.2 已移除其拖拽功能）WSL 路径写法归一化**：为右侧栏 WSL 工作区文件拖入对话框补充 `wsl$`、正/混合斜杠、`\\?\UNC\` 等写法的规范化（该功能在 0.13.2 中整体移除。）
+- **0.13.0（未单独发布，2026-12-16；0.13.2 已移除其拖拽功能）WSL 工作区文件可拖入主对话框**：右侧栏 WSL UNC 文件行拖到 composer 时插入文件引用对象；0.13.1 发布后用户反馈真实 Desktop 无法稳定拖动，该功能已在 0.13.2 删除。
 - **0.12.8（未发布，2026-12-15）rg exit 2：有输出才算部分成功 + 原生回退原因可见**：`grep`/`glob`（Windows 原生 rg；WSL 内 grep 走 rg/ugrep/GNU grep，glob 走 fd/fdfind/find）的退出码 2 只有在 **stdout 非空**时才当部分成功——收下匹配、stderr（截 300 字）进 warnings 回给模型；stdout 为空（非法正则、不认 `--null` 的老后端、路径不存在）仍按失败抛错，保住 `isUnsupportedFlag` 候选回退与错误提示。判据只一处：`SEARCH_ACCEPT_CODES` + `isFatalExit2`（search-rpc.ts），grepOp/globOp 可用注入的 `run`/`hasCommand` 单测。**本机 2026-12-15 一次实测**（`/mnt/d/U8/server-console`，pattern「火焰图」，`maxMatches`=10）：修前 33,658ms 才报错；修后约 0.3s 返回 10 条匹配（同一查询不加 `maxMatches` 时命中 346 条、约 0.5s——10 条是截断后的结果）+ 1 条 warning；非法正则仍约 20ms 抛错。另：原生搜索失败会带出原因——回退成功时附在结果里，回退本身也失败时附在抛出的错误里（并保留原 error 的 name/code/cause）；非 `/mnt/<盘符>` 目标不尝试原生、不提示。
 - **0.12.7（未发布，2026-12-15）兼容下限抬到 DSH `>=0.3.0-rc.2`**：`engines.dsh` / `dsh.devBaseline` / `dsh.compatibility.dshReleases` 同步到 rc.2，README 与 banner 随之重建。按 0.3.0-rc.1、rc.2 两份升级指南逐条对读：**两条都只动 Computer use**（`cua-bundle-retired`：`@deepseek-ai/dsh-cua-bundle` 包与其导出配置被移除，开关改为 profile 的 `ui-cua.enabled`；`cua-native-cleanup`：CUA 相关包从 `packages/experimental/` 移到 `packages/computer-use/`，老目录里的原生构建产物会让 `make clean` 中止）——**与本插件零接触**（插件只做 WSL 执行世界/fs/shell/subprocess/agentPresets/client slot，不依赖任何 CUA 包；两处 `cua` 字样都只是注释）。验证证据：[docs/2026-12-15-dsh-0.3.0-rc.2-adaptation.md](docs/2026-12-15-dsh-0.3.0-rc.2-adaptation.md)
 - **0.12.6（未发布）兼容下限抬到 DSH `>=0.3.0-rc.1`**：宿主已升级；`engines.dsh` 同步，低于该版本会被判 `incompatible-version`。
