@@ -3,8 +3,7 @@ import * as __apiMod from './client.api.ts'
 import * as __i18nMod from './client.i18n.ts'
 import * as __panelMod from './client.panel.ts'
 import * as __iconMod from './client.icon.ts'
-import * as __workspaceDragMod from './client.workspace-drag.ts'
-const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod, "client.panel.js": __panelMod, "client.icon.js": __iconMod, "client.workspace-drag.js": __workspaceDragMod };
+const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod, "client.panel.js": __panelMod, "client.icon.js": __iconMod };
 
 		// 官方 UI 原语：在入口（entry）作用域加载一次，暴露到 window 供各 chunk 复用
 		let UI = null;
@@ -490,37 +489,12 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 		 */
 		function apply(ctx) {
 			const boot: any = { ready: false, error: null, Panel: null, Icon: null, i18n: null };
-			let localeService = null;
-			try {
-				localeService = typeof ctx.get === "function" ? ctx.get("locale") : null;
-			} catch {
-				localeService = null;
-			}
-			// 面板 chunk 未就绪/永久失败时，拖拽文案也有独立的内置字典回落（不能退化成裸 key）。
-			let builtinI18n = null;
-			try {
-				if (typeof __i18nMod.createTranslator === "function") {
-					builtinI18n = __i18nMod.createTranslator(localeService, typeof document === "undefined" ? undefined : document);
-				}
-			} catch (error) {
-				if (typeof console !== "undefined" && console.error) console.error("[dsh-remote-wsl] 内置 i18n 回落初始化失败", error);
-			}
 			/**
 			 * 字典就绪前/未就绪时的翻译：**绝不把键名当文案显示**。
 			 * 只有 rail 名需要提前可用（侧栏可能在 chunk 就绪前就请求标签）。
 			 */
-			const FALLBACK_TEXT = {
-				"panel.title": PANEL_LABEL_FALLBACK,
-				"view.title": "WSL",
-				"drag.dropHere": "放入对话框，引用这个文件",
-				"drag.failed": "无法把文件引用插入草稿，请重试",
-			};
-			const fallbackText = (key) => (Object.prototype.hasOwnProperty.call(FALLBACK_TEXT, key) ? FALLBACK_TEXT[key] : key);
+			const fallbackText = (key) => (key === "panel.title" ? PANEL_LABEL_FALLBACK : key === "view.title" ? "WSL" : key);
 			const tr = (key: any, params?: any) => (boot.i18n === null ? fallbackText(key) : boot.i18n.t(key, params));
-			// 工作区文件拖入对话框：独立于面板 chunk 启动。boot 未就绪/失败时先用内置 zh/en 字典；
-			// 就绪后切到 boot.i18n（官方 locale，跟随切换语言）。绝不显示 drag.dropHere 这类裸 key。
-			const dragText = (key) => (boot.i18n !== null ? boot.i18n.t(key) : builtinI18n !== null ? builtinI18n(key) : fallbackText(key));
-			ctx.effect(() => __workspaceDragMod.installWorkspaceFileDrag(ctx, dragText), "dsh-remote-wsl: workspace file drag");
 			const listeners = new Set<any>();
 			const settle = () => {
 				for (const listener of [...listeners]) listener();

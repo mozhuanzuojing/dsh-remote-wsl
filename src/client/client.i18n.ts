@@ -7,8 +7,6 @@
 		const ZH = {
 			"panel.title": "WSL 工作区",
 			"view.title": "WSL",
-			"drag.dropHere": "放入对话框，引用这个文件",
-			"drag.failed": "无法把文件引用插入草稿，请重试",
 			"workspace.title": "添加 WSL 工作区",
 			"workspace.subtitle": "选择一个 Linux 目录，创建并打开 WSL 工作区",
 			"workspace.distro": "发行版",
@@ -306,8 +304,6 @@
 		const EN = {
 			"panel.title": "WSL Workspace",
 			"view.title": "WSL",
-			"drag.dropHere": "Drop to reference this file",
-			"drag.failed": "Could not insert the file reference into the draft. Please try again.",
 			"workspace.title": "Add WSL workspace",
 			"workspace.subtitle": "Choose a Linux directory to create and open a WSL workspace",
 			"workspace.distro": "Distro",
