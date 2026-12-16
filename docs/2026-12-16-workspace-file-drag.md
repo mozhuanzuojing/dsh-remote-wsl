@@ -1,6 +1,6 @@
 # 从 DSH 右侧栏把 WSL 工作区文件拖进对话框（2026-12-16，0.13.1）
 
-状态：**已实现，并在隔离的 DSH Web 宿主 + 真实 WSL 工作区上实测**。尚未在用户正在运行的 Desktop 窗口里热加载验证（改用隔离宿主验证同一份 `lib/client.js`）。本版包含 2026-12-16 两轴 review 后的修复（拒绝含反斜杠的 Linux 文件名、i18n 独立回落、失败 Toast/日志、可执行控制器测试、契约门禁接入 verify），以及 **0.13.1 的路径写法归一化**（自动识别 `wsl$`、正/混合斜杠、`\\?\UNC\` 扩展前缀、缺前导 `\\` 等写法并规范成反斜杠 UNC）。
+状态：**已实现，并在隔离的 DSH Web 宿主 + 真实 WSL 工作区上实测**。尚未在用户正在运行的 Desktop 窗口里热加载验证（改用隔离宿主验证同一份 `lib/client.js`）。本版包含 2026-12-16 两轴 review 后的修复（拒绝含反斜杠的 Linux 文件名、i18n 独立回落、失败 Toast/日志、可执行控制器测试、契约门禁接入 verify），以及 **0.13.1 的路径写法归一化**（自动识别 `wsl$`、正/混合斜杠、`\\?\UNC\` 扩展前缀、缺前导 `\\` 等写法并规范成反斜杠 UNC；均须带 DSH 的 `/` 子路径边界，纯反斜杠无 `/` 仍 fail-closed）。
 
 ![拖拽进入对话框时，composer 上出现 DSH 原生 DropZone](../assets/screenshot-workspace-file-drag.webp)
 
@@ -30,7 +30,7 @@
 
 | 区域 | 位置 | 做什么 / 不做什么 |
 |---|---|---|
-| 纯路径 → 引用对象 | `src/client/client.workspace-drag.ref.ts` | 先归一化 WSL UNC 写法：`\\wsl.localhost\<distro>\…` / `\\wsl$\<distro>\…`（保留 `wsl$`）、正/混合斜杠（无字面反斜杠时）、`\\?\UNC\` / `//?/UNC/` / `\\.\UNC\` / `\\?\` 扩展前缀、缺前导 `\\`、多余前导斜杠；输出规范反斜杠 UNC。POSIX、盘符、普通 SMB 仍返回 undefined。空白加 `@"…"` 引号；含双引号/控制字符，或带 `/` 的路径在子路径段含 `\` 时返回 undefined（fast-fail，不发坏引用）。无 DOM/React 依赖，Node 直接单测。 |
+| 纯路径 → 引用对象 | `src/client/client.workspace-drag.ref.ts` | 先归一化 WSL UNC 写法：`\\wsl.localhost\<distro>\…` / `\\wsl$\<distro>\…`（保留 `wsl$`）、正/混合斜杠（无字面反斜杠时）、`\\?\UNC\` / `//?/UNC/` / `\\.\UNC\` / `\\?\` 扩展前缀、缺前导 `\\`、多余前导斜杠；输出规范反斜杠 UNC。**所有写法都必须带 DSH 树 key 的 `/` 子路径边界**；没有 `/` 的纯反斜杠 UNC（含 `\\?\UNC\` / 缺前导纯反斜杠）fail-closed。POSIX、盘符、普通 SMB 仍返回 undefined。空白加 `@"…"` 引号；含双引号/控制字符，或带 `/` 的路径在子路径段含 `\` 时返回 undefined（fast-fail，不发坏引用）。无 DOM/React 依赖，Node 直接单测。 |
 | 拖拽控制器 | `src/client/client.workspace-drag.controller.ts` | 无 React：`pointerdown`/`dragstart` 捕获监听、只增强 navigator 内 WSL UNC 文件行、只写独立 MIME、登记 composer、筛选目标、`drop()` 插入引用、失败快照、还原 `draggable` 与卸载。用假 DOM 在 `test/workspace-file-drag-controller.test.ts` 复跑。 |
 | React / 槽位接线 | `src/client/client.workspace-drag.ts` | `conversation.input.overlay` 的隐藏 `ComposerProbe` 把 composer 卡片交给控制器；`shell.overlay` 的 `FileDropZones` 读快照，渲染 DSH `DropZone` 与失败 `Toast`；会话输入服务在每次事件里按需经 `ctx.get` 取。 |
 | 用户文案 | `src/client/client.i18n.ts` 的 `drag.dropHere` / `drag.failed` | 中英逐键配对。`dragText` 优先 `boot.i18n`（官方 locale），未就绪/面板 chunk 失败时用 `createTranslator` + 内置字典；极端情况还有内置字面量回落。永不把这两个 key 当文案显示。 |
@@ -39,7 +39,7 @@
 ### 不变量（以及对应的可执行反向断言）
 
 - **不变量 1：只有 navigator 内的 WSL UNC 文件行会被增强，且无法安全表示的路径不生成引用。**
-  反向断言：`test/workspace-file-drag-controller.test.ts` 用假 DOM 对 navigator 内/外、本机盘符、普通 SMB、无预览 `span` 主操作、含 `\` 的 Linux 文件名、扩展 UNC 前缀、缺前导 `\\` 的 WSL 写法逐一触发 `pointerdown`，断言只有可表示/可归一化的 WSL UNC 行获得 `draggable="true"`；`test/workspace-file-drag-ref.test.ts` 对 12 种写法变体断言归一化后的 ref，对空值/根/POSIX/控制字符/双引号/带 `/` 的子路径反斜杠断言返回 undefined，并对纯反斜杠 UNC 按 UNC 语义断言解析结果。
+  反向断言：`test/workspace-file-drag-controller.test.ts` 用假 DOM 对 navigator 内/外、本机盘符、普通 SMB、无预览 `span` 主操作、含 `\` 的 Linux 文件名、扩展 UNC 前缀、缺前导 `\\` 的 WSL 写法逐一触发 `pointerdown`，断言只有可表示/可归一化的 WSL UNC 行获得 `draggable="true"`；`test/workspace-file-drag-ref.test.ts` 对 12 种带 `/` 的写法变体断言归一化后的 ref，对空值/根/POSIX/控制字符/双引号/带 `/` 的子路径反斜杠断言返回 undefined，并对纯反斜杠无 `/`（`\\?\UNC\`、缺前导等）断言 fail-closed；语法拒绝用例也采用带 `/` 的形态，避免被无 `/` 门控提前拒绝而变成假覆盖。
 - **不变量 2：本功能不使用对话框的两个既有拖拽 MIME。**  
   反向断言：单测断言 MIME 常量 ≠ `Files`、≠ `application/x-dsh-file`；控制器测试断言 `dataTransfer` 写出的键只有 `application/x-dsh-remote-wsl-file`；契约门禁断言 DSH 附件 drop 的 MIME 闭集仍是 `Files` + `FILE_DRAG_TOKEN_TYPE`；实机 `dragstart` 的 `dataTransfer.types` 同值佐证。
 - **不变量 3：投放不依赖或修改系统文件拖拽的处理器。**  
@@ -58,9 +58,9 @@
   - 不增强本机 Windows 工作区（盘符路径）、普通 SMB 共享、POSIX 单斜杠路径；
   - 不增强 WSL preset 但 cwd 为 Windows 盘符的会话（树里是盘符路径）；
   - 不增强目录行、其他面板（如变更列表）里复用 `sidebar.files.tree` 的文件行，也不增强插件自己的「WSL 工作区」浏览列表。
-- **路径写法归一化（0.13.1）**：自动识别并规范 `wsl$`、正/混合斜杠（没有字面反斜杠时）、`\\?\UNC\` / `//?/UNC/` / `\\.\UNC\`、`\\?\wsl.localhost\…`、缺前导 `\\`、多余前导斜杠；`wsl$` 保留原主机名；输出仍是反斜杠 UNC，引用语义不变。POSIX `/home/…`、Windows 盘符 `C:\…`、普通 SMB 不归一化（仍不增强）；本版不做“去掉 WSL 前缀改用 POSIX 引用”或“自动补发行版”。
+- **路径写法归一化（0.13.1）**：自动识别并规范 `wsl$`、正/混合斜杠（没有字面反斜杠时）、`\\?\UNC\` / `//?/UNC/` / `\\.\UNC\`、`\\?\wsl.localhost\…`、缺前导 `\\`、多余前导斜杠——**前提是带 DSH 的 `/` 子路径边界**（例如 `\\?\UNC\wsl.localhost\Ubuntu\home\g\proj/README.md`）；`wsl$` 保留原主机名；输出是完整反斜杠化的规范 UNC，引用语义不变。POSIX `/home/…`、Windows 盘符 `C:\…`、普通 SMB 不归一化（仍不增强）；纯反斜杠无 `/` 一律拒绝（见下一条）；本版不做“去掉 WSL 前缀改用 POSIX 引用”或“自动补发行版”。
 - **带 `/` 的 DSH 树 key，子路径含 `\` 时拒绝拖拽**：Linux 允许文件名含反斜杠，但 UNC 没有转义，`\\wsl.localhost\…\proj/a\b.txt` 会被 Windows / 本仓 `parseUnc` 当成目录分隔符，变成另一个文件。DSH 树 key 是「UNC 根 + `/` + 子路径」；在第一个 `/` 之后出现 `\` 一律 fail-closed 返回 undefined（与 `src/unc-path.ts` 的 `wslUncPath` 拒绝不变量同源）。此类文件行不会被设为 draggable。
-- **纯反斜杠的规范 UNC（完全没有 `/`）按 UNC 语义接受**：例如 `\\?\UNC\wsl.localhost\Ubuntu\home\g\a.txt` 会归一化为 `\\wsl.localhost\Ubuntu\home\g\a.txt`；这里所有 `\` 都是分隔符。纯反斜杠无法表达 Linux 文件名内的字面 `\`；DSH 树 key 总会用 `/` 追加子项，所以来自 DSH 的这类文件名仍会被上一条拒绝。
+- **纯反斜杠（完全没有 `/`）一律 fail-closed**：无论是否带 `\\?\UNC\` / `\\?\` 扩展前缀或缺少前导 `\\`，纯反斜杠 UNC 都没有可信的 DSH 子路径边界。Linux 文件名里的字面 `\` 与 UNC 分隔符在纯反斜杠里无法区分；接受它可能把 `...\proj\a\b.txt` 变成指向 `/home/g/proj/a/b.txt` 的引用，而调用者可能指的是文件名 `a\b.txt`。DSH 树 key 总会用 `/` 追加子项；归一化只接受带 `/` 的形态（如 `\\?\UNC\wsl.localhost\Ubuntu\home\g\proj/README.md`）。没有 `/` 时 `isNormalizableWslUncFile` 返回 false、`wslFileReference` 返回 undefined（已恢复前次评审的负向断言）。
 - **只拖进 composer**：不支持拖到 Windows 资源管理器 / 其他应用（那需要另一套原生文件物化；不做）。不是 `Files` 拖拽的替代品。
 - **永远插入文件引用，不上传字节**：图片文件也生成 `@path` 文件引用，而不是图片附件；与桌面端从资源管理器拖图片（直传/作为附件）刻意不同，避免插件去读取 WSL 文件内容。文件引用对模型可见的只是文本路径，内容仍由模型调用工具读取。
 - **仅指针拖拽**：触屏/键盘没有拖拽手势；键盘仍可用文件树的点击预览与 `@` 菜单。隐藏/不可编辑/正在发送的草稿不接收；草稿被锁定期间拖入会显示失败提示且不写入。
@@ -74,7 +74,7 @@
 | 项目 | 结果 |
 |---|---|
 | `node --experimental-strip-types --test test/workspace-file-drag-ref.test.ts test/workspace-file-drag-controller.test.ts test/workspace-file-drag-i18n.test.ts` | **21 pass / 0 fail**（11 + 7 + 3）；另在 WSL Debian 的 Linux Node v26.13.1 跑同组 21 pass / 0 fail |
-| 0.13.1 归一化：`wsl$`、正/混合斜杠、`\\?\UNC\` / `//?/UNC/` / `\\.\UNC\`、`\\?\wsl.localhost\…`、缺前导 `\\`、多余前导斜杠、纯反斜杠 UNC | 12 种写法变体归一到同一规范 ref；`wsl$` 保留原主机名；POSIX/盘符/普通 SMB 仍为 undefined；带 `/` 的子路径含 `\` 仍 fail-closed（见 `test/workspace-file-drag-ref.test.ts`） |
+| 0.13.1 归一化：`wsl$`、正/混合斜杠、`\\?\UNC\` / `//?/UNC/` / `\\.\UNC\`、`\\?\wsl.localhost\…`、缺前导 `\\`、多余前导斜杠（均带 `/` 子路径边界） | 12 种带 `/` 的写法变体归一到同一规范 ref；`wsl$` 保留原主机名；POSIX/盘符/普通 SMB 仍为 undefined；带 `/` 的子路径含 `\` 仍 fail-closed；纯反斜杠无 `/`（含 `\\?\UNC\` 与缺前导纯反斜杠）全部拒绝，见 `test/workspace-file-drag-ref.test.ts` |
 | `npm run typecheck` | 通过（0 error） |
 | `npm run build` | 通过；`lib/client.js` 约 162.1kb，含控制器拆分、失败 Toast 接线与路径归一化 |
 | `npm run check:drag-contract` | **PASS 11/11**（DSH 0.3.0-rc.2）；清掉 `DSH_INSTALL_DIR`、只留 `DSH_NODE_EXECUTABLE` 时同样 PASS（从 exe 推导） |
