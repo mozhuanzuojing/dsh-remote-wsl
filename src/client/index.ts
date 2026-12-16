@@ -3,7 +3,8 @@ import * as __apiMod from './client.api.ts'
 import * as __i18nMod from './client.i18n.ts'
 import * as __panelMod from './client.panel.ts'
 import * as __iconMod from './client.icon.ts'
-const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod, "client.panel.js": __panelMod, "client.icon.js": __iconMod };
+import * as __workspaceDragMod from './client.workspace-drag.ts'
+const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod, "client.panel.js": __panelMod, "client.icon.js": __iconMod, "client.workspace-drag.js": __workspaceDragMod };
 
 		// 官方 UI 原语：在入口（entry）作用域加载一次，暴露到 window 供各 chunk 复用
 		let UI = null;
@@ -495,6 +496,8 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 			 */
 			const fallbackText = (key) => (key === "panel.title" ? PANEL_LABEL_FALLBACK : key === "view.title" ? "WSL" : key);
 			const tr = (key: any, params?: any) => (boot.i18n === null ? fallbackText(key) : boot.i18n.t(key, params));
+			// 工作区文件拖入对话框：独立于面板 chunk 启动，字典未就绪时只显示 key 占位，就绪后正常。
+			ctx.effect(() => __workspaceDragMod.installWorkspaceFileDrag(ctx, (key) => tr(key)), "dsh-remote-wsl: workspace file drag");
 			const listeners = new Set<any>();
 			const settle = () => {
 				for (const listener of [...listeners]) listener();

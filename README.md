@@ -14,7 +14,7 @@
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.12.8**（未发布；npm 线上 0.12.5） · 开发依据 DSH **0.3.0-rc.2** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.13.0**（未发布；npm 线上 0.12.5） · 开发依据 DSH **0.3.0-rc.2** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -69,6 +69,7 @@ flowchart LR
   - **添加为 WSL 工作区**：把目录登记成 UNC 工作区（该工作区的文件工具走 9P，和「远端会话」是两条路，见下方「已知边界」）。
   - **远端会话卡**：列出 `cwd + sessionId 前 8 位`、轮次与空闲时间，可复制完整 sessionId。
   - **窄态与双语**：320 / 360 / 376 / 416 / 420 / 480 / 1280 七档实测无横向溢出；窄态下快捷目录 chips 保持完整并横向滚动（不压字）；中文 / English 跟随宿主语言。
+- **从 DSH 右侧栏把 WSL 工作区文件拖进对话框（2026-12-16，v0.13.0）**：打开 DSH 自带的「文件 / 工作区文件」页（Web 默认 `Ctrl+Alt+P`，桌面默认 `Ctrl+P`），把 **WSL UNC 工作区**里的文件行拖到主对话框，草稿里出现一个 `@` 文件引用 chip（含空格用 `@"…"` 引号；路径规范成 `\\wsl.localhost\<distro>\…`）。拖拽时 composer 上出现 DSH 原生 DropZone「放入对话框，引用这个文件」。**只生成文件引用对象，不上传/不附加文件内容**（图片也一样）；只增强 WSL UNC 文件行，走独立 MIME `application/x-dsh-remote-wsl-file`，**不接管**主对话框原有的系统文件拖入（`Files`）与应用内原图拖拽（`application/x-dsh-file`）。[截图](assets/screenshot-workspace-file-drag.webp) · [实现与验证记录](docs/2026-12-16-workspace-file-drag.md)
 - **WSL 执行世界（实验）**：agent preset `wsl`，名称「WSL（远程执行世界）」。
   - **WSL 模式变体（2026-10-30）**：宿主 roster 中所有健康的基础 preset（`standard` / `ptc` / `code` / `minimal` / `cordis` 以及自定义项）都会生成 `wsl-<id>` 变体；显示名采用 `WSL · Standard mode（标准模式）` 形式（未知 id 回退为 `WSL · <id>`）。变体通过 `agentPresets.readDocument` + WSL world 替换 + `js-yaml` 重新解析注册；**含 `!!js` 表达式的源 preset 会明确失败**（变体暂不支持求值），失败只记日志，不影响原有 `wsl` preset。
   - 文件工具经 `{op:'fs'}` RPC 交给 WSL 侧守护用原生 `node:fs` 执行，**不走 9P**（绕开 `write` 在 `\\wsl.localhost\…` 上的原子写失败）。
@@ -404,6 +405,7 @@ v5 的两条改动：
 - **升级后旧守护会继续活着**：守护是 detached 的，宿主升级/重启都不会杀它。`wsl_status` 会显示守护的插件/协议版本；版本不一致时新功能（流式读取、`listDir` 的符号链接语义、**0.2.2 的 `patchText`/`deleteFile`/`moveFile`**、安装校验结论等）在 `wsl_daemon action=restart` 前不可用（状态里会明确告警）。本版协议为 **v4**（在 v3 的守护身份字段之上新增 `fs.patchText` / `fs.deleteFile` / `fs.moveFile` 三个 op），属加法：新宿主仍可复用旧守护，只是新 op 在 restart 前不可用。
 - **9P / UNC 上的文件工具**：standard preset 的 `write` / `edit` / `patchText` / `deleteFile` / `moveFile` 已由 `src/fs-unc-bridge.ts` 接管到 WSL fs-rpc；`/mnt/...` 路径的 `resolve` / `stat` / 读取类方法也由同一桥接入（Windows 9P 对 DrvFs 会 EPERM）。但用 Windows 的 `git` / `pnpm` 等写型工具改 WSL 里的 ext4 文件，仍可能写坏属主/权限；跑工具或改文件请走 `wsl_exec` / `wsl_agent`，或用 WSL 执行世界的文件工具。跨 OS 文件事件不可靠，插件不监听。
 - **WSL 执行世界只服务配置的一个发行版**；面板可以浏览多个发行版，但文件世界不会跟着切。
+- **右侧栏文件拖拽只覆盖 WSL UNC 工作区文件行（v0.13.0）**：DSH 0.3.0-rc.2 的内置 `sidebar-files` 没有原生拖拽钩子，本插件在文档层增强 `[data-files-navigator]` 里的 WSL UNC 文件行（仅指针拖拽；目录、本机 Windows 路径、普通 SMB UNC、POSIX 单斜杠路径、WSL preset 但 cwd 为 Windows 盘符的会话、变更列表等其它文件树都不增强）。实现依赖 DSH 文件树 DOM / composer 属性 / 会话输入门面；**DSH 升级后先跑 `npm run check:drag-contract`**（9 条断言，红则先重读新版源码）。不支持拖到资源管理器等外部应用；只插入引用，不上传字节/不把图片当附件；隐藏或正在发送的草稿不接收。桌面默认 `Ctrl+P`、Web 默认 `Ctrl+Alt+P` 打开文件页；DSH DOM 契约漂移时表现为文件行不可拖，不会打断页面。详见 [docs/2026-12-16-workspace-file-drag.md](docs/2026-12-16-workspace-file-drag.md)。
 - **`watch` 目前没有消费方**：DSH 0.2.2 的 `FileSystem` 契约里 `watch` 是可选的（基类直接拒绝），插件里保留了 500ms 轮询实现但宿主不会调用；跨 OS 文件事件本就不支持，别依赖它。
 - **自动装工具依赖网络**：从 GitHub Releases 选包，限流时走固定地址兜底；下载后校验 sha256 并**把结论说出来**（`ok`/`pinned`/`unavailable`，不匹配直接拒绝安装）。`unavailable` 表示"上游没给摘要、本次没校验"，不要当成已验证。失败会把原因和手动安装命令附在结果里，不静默降级。
 - **版本兼容有两条线**：宿主只看 `engines.dsh`（不满足会拒绝加载，并在 `skippedBundles` / 启动日志里留痕）；
@@ -466,6 +468,9 @@ node --experimental-strip-types scripts/check-preset-parity.ts --required --yml 
 # 一次性跑完全部门禁（语法 + 契约 + preset 对读 + banner + 类型 + 测试）
 npm run verify
 
+# 已安装 DSH 的文件树 / composer / 投放契约（读 app.asar；需 DSH_NODE_EXECUTABLE；DSH 升级后先跑）
+npm run check:drag-contract
+
 # 真实 WSL /mnt 读桥探针（可复现；会启动守护，需 WSL 侧可用）
 node --experimental-strip-types scripts/probe-unc-bridge.ts "\\\\wsl.localhost\\debian-u8-1\\mnt\\d\\path\\to\\file"
 
@@ -508,6 +513,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 ## 更新日志与许可
 
+- **0.13.0（未发布，2026-12-16）WSL 工作区文件可拖入主对话框**：DSH 右侧栏「工作区文件」页里，WSL UNC 工作区的文件行现在可拖到 composer，松手插入文件引用对象（`@\\wsl.localhost\<distro>\…`，含空格为 `@"…"`）。只写本插件独有的拖拽 MIME 并仅识别 WSL UNC 文件行，不改变系统 `Files` 文件拖入与 `application/x-dsh-file` 原图通道；只插入引用、不附字节/不上传图片。实现使用 `pointerdown` 临时 `draggable` + `dragstart` 独立 MIME + `conversation.input.overlay` 探针 + `shell.overlay`/DSH `DropZone` + 会话 `addReferences`。新增 `npm run check:drag-contract`（读已安装 DSH 源码，9 条契约断言）和 9 条纯函数单测；在隔离 Web 宿主 + 真实 WSL `debian-u8-1` 上做了原生拖拽、带空格文件名、引用 chip 点击打开、非法投放清理与主对话框 `Files` 合成投放共存验证，完整记录见 [docs/2026-12-16-workspace-file-drag.md](docs/2026-12-16-workspace-file-drag.md)。
 - **0.12.8（未发布，2026-12-15）rg exit 2：有输出才算部分成功 + 原生回退原因可见**：`grep`/`glob`（Windows 原生 rg；WSL 内 grep 走 rg/ugrep/GNU grep，glob 走 fd/fdfind/find）的退出码 2 只有在 **stdout 非空**时才当部分成功——收下匹配、stderr（截 300 字）进 warnings 回给模型；stdout 为空（非法正则、不认 `--null` 的老后端、路径不存在）仍按失败抛错，保住 `isUnsupportedFlag` 候选回退与错误提示。判据只一处：`SEARCH_ACCEPT_CODES` + `isFatalExit2`（search-rpc.ts），grepOp/globOp 可用注入的 `run`/`hasCommand` 单测。**本机 2026-12-15 一次实测**（`/mnt/d/U8/server-console`，pattern「火焰图」，`maxMatches`=10）：修前 33,658ms 才报错；修后约 0.3s 返回 10 条匹配（同一查询不加 `maxMatches` 时命中 346 条、约 0.5s——10 条是截断后的结果）+ 1 条 warning；非法正则仍约 20ms 抛错。另：原生搜索失败会带出原因——回退成功时附在结果里，回退本身也失败时附在抛出的错误里（并保留原 error 的 name/code/cause）；非 `/mnt/<盘符>` 目标不尝试原生、不提示。
 - **0.12.7（未发布，2026-12-15）兼容下限抬到 DSH `>=0.3.0-rc.2`**：`engines.dsh` / `dsh.devBaseline` / `dsh.compatibility.dshReleases` 同步到 rc.2，README 与 banner 随之重建。按 0.3.0-rc.1、rc.2 两份升级指南逐条对读：**两条都只动 Computer use**（`cua-bundle-retired`：`@deepseek-ai/dsh-cua-bundle` 包与其导出配置被移除，开关改为 profile 的 `ui-cua.enabled`；`cua-native-cleanup`：CUA 相关包从 `packages/experimental/` 移到 `packages/computer-use/`，老目录里的原生构建产物会让 `make clean` 中止）——**与本插件零接触**（插件只做 WSL 执行世界/fs/shell/subprocess/agentPresets/client slot，不依赖任何 CUA 包；两处 `cua` 字样都只是注释）。验证证据：[docs/2026-12-15-dsh-0.3.0-rc.2-adaptation.md](docs/2026-12-15-dsh-0.3.0-rc.2-adaptation.md)
 - **0.12.6（未发布）兼容下限抬到 DSH `>=0.3.0-rc.1`**：宿主已升级；`engines.dsh` 同步，低于该版本会被判 `incompatible-version`。
