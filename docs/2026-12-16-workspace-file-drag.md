@@ -65,7 +65,7 @@
 - **永远插入文件引用，不上传字节**：图片文件也生成 `@path` 文件引用，而不是图片附件；与桌面端从资源管理器拖图片（直传/作为附件）刻意不同，避免插件去读取 WSL 文件内容。文件引用对模型可见的只是文本路径，内容仍由模型调用工具读取。
 - **仅指针拖拽**：触屏/键盘没有拖拽手势；键盘仍可用文件树的点击预览与 `@` 菜单。隐藏/不可编辑/正在发送的草稿不接收；草稿被锁定期间拖入会显示失败提示且不写入。
 - **需要文件真实存在**：drop 本身只插入引用；随后 chip「可打开」、发送后的路径解析依赖 DSH 的 workspaceFiles / 文件工具 + WSL 守护（与现有 WSL 工作区一致）。上一轮实测点击 `hello world.md` chip 成功在右侧打开预览，显示内容 `space name file`；控制器重构后本轮复核的是原生拖拽与失败路径，未重复点 chip。
-- **验证范围**：在隔离宿主（独立 `DSH_HOME`、独立测试 profile 与临时 WSL 目录）里验证，不触碰用户正在运行的 Desktop 窗口与真实会话。真实 Desktop 里本插件的 client bundle 需要刷新页面/重启加载（见 README「改 client 的硬规则」）。
+- **验证范围**：下列验证证据在隔离宿主（独立 `DSH_HOME`、独立测试 profile 与临时 WSL 目录）里完成，当时不触碰用户正在运行的 Desktop 窗口与真实会话。用户报告 Desktop 拖动无效后的追加检查见文末「真实 Desktop 追加验证」；该节也如实记录了主窗口仍未能用真实系统鼠标复验的部分。
 
 ## 验证证据（2026-12-16，Asia/Shanghai）
 
@@ -97,3 +97,26 @@
 1. 若 DSH 升级：先 `npm run check:drag-contract`（严格）或 `npm run check:drag-contract:optional`（无 DSH 时明确 SKIP）；`npm run verify` 已包含可选版本，`DSH_DRAG_CONTRACT_REQUIRED=1` 可把 SKIP 判红。门禁红时不要放宽正则，先重读升级后的 `FileTree.tsx` / `FileNavigator.tsx` / drop-events / 会话输入源码。
 2. 若改拖拽行为：改 `src/client/client.workspace-drag.controller.ts`（纯控制器）或 `client.workspace-drag.ts`（React 壳）；维持「只 arm navigator 内可表示的 WSL UNC 文件行」「MIME 独立」「不在 `Files` / `x-dsh-file` 上 preventDefault」「失败可见」四条；补 `test/workspace-file-drag-controller.test.ts` 的假 DOM 用例；跑 `npm run build && npm run verify`。
 3. 若 DSH 以后原生支持文件树拖拽：用其事件/数据，不再做 DOM 增强；当前代码遇到行内主操作已有 `draggable="true"` 时会主动让位。
+
+## 真实 Desktop 追加验证（2026-12-16 晚，用户反馈「重启后还是没实现拖拽」之后）
+
+这一节是发布后排查用户真实 Desktop 的记录；**没有改 `src/`，也没有重新发布**。前文「验证范围」写的是当时的隔离范围，已被本节补充。
+
+### 主窗口（真实 profile、真实会话）
+
+- 主窗口 `window.__DSH_BOOT__.entries` 里 `dsh-remote-wsl` 的 rev 是 `2fafd9ffa6ab`，与隔离 Desktop 成功实例一致；真实 profile 的 `node_modules/dsh-remote-wsl` Junction 仍指向 `D:/project/dsh1/dsh-remote-wsl`。
+- 用 CUA + DevTools Console 直接检查真实页面：`__dshRwUI.DropZone` 是 function，`[data-dsh-remote-wsl-file-drop-probe]` = 1，`[data-files-navigator]` = 1；在 `OpenAPI-Gateway` 的 `筛选KKFILE漏洞并下载推荐jar` 会话里，`[data-composer-card]` 的草稿 `contenteditable=true`、中心点命中卡片自身。文件行路径为 `\\wsl.localhost\debian-u8-1\home\g\project\OpenAPI-Gateway/ICC-现场/…`。
+- 在该会话对一个嵌套 `.md` 文件行合成 `pointerdown`：`draggable` 变为 `"true"`；合成 `dragstart` 后 DropZone 出现，`getBoundingClientRect` 为 `[296,445,361,144]`，与 composer 卡片 rect 相同，`dataTransfer.types=["application/x-dsh-remote-wsl-file"]`。随后合成 `dragend` 清理，草稿未改。
+- 在真实 Desktop 新建的 `/home/g/dsh-wsl-drag-test` 会话中，合成 `pointerdown → dragstart → dragenter → dragover → drop`（同一 DropZone）后，Lexical 草稿出现 `README.md` 引用 chip；证明真实主窗口里的登记、目标筛选、DropZone 与 `addReferences` 路径都可用。
+- **未能在主窗口验证**：真实物理鼠标的完整拖动。CUA `cua.getCapabilities()` 报告 `systemInput:false`；window-message 的 `window.drag`/`mouseMove` 只能产生 `dragstart` 与短暂 DropZone，随后 `pointercancel → dragend`，没有 `drop`。用 DSH 自带的 Session 行拖拽作对照也得到同样的提前 `dragend`，所以这不能归因于本插件。主窗口没有打开 `--remote-debugging-port`，我无法向它注入 CDP 的可信鼠标事件。
+
+### 第二个隔离的真实 DSH Desktop（CDP 可信鼠标）
+
+- 为了补上「真实 Electron 主进程 + 真实原生 HTML5 drag/drop」的证据，复制真实 `desktop` profile 到临时 `DSH_HOME`、使用独立 `userData` 和 `--remote-debugging-port=9333` 启动第二个 `DeepSeek Harness.exe`（Electron 44 / DSH 0.3.0-rc.2）。同一 `dsh-remote-wsl` rev `2fafd9ffa6ab`。
+- 在该实例的新 WSL 会话、内置右侧栏「文件」页中，对 `README.md` 发 `Input.dispatchMouseEvent`：`mouseMoved → mousePressed → 24 步 mouseMoved（按住左键）→ mouseReleased`。事件序列为 `pointerdown → mousedown → dragstart → 多次 dragenter/dragover → drop → dragend`；拖拽中 DropZone `data-active=true`，松手后 composer 文本为 `README.md` 并出现引用的 chip，行内 `draggable` 还原为 null。这是浏览器输入管线产生的原生拖拽，不是 JS `dispatchEvent` 合成事件。
+- **实例差异**：这个隔离 Desktop 的 client bundle 没有包含 `dsh-prompt-enhance` 与 `dsh-client-ui-sidechat` 两个客户端入口（与隔离 Web 宿主相同，原因是复制 profile 下这两个插件的宿主依赖解析失败）；真实主窗口包含它们。已读其源码，前者只注册提示词按钮/撤销条与 keydown，后者只在自身选择按钮上 `preventDefault`，都不挂文件行 drag/drop；但严格说这不是与主窗口完全等价的 bundle。
+- 临时实例、`DSH_HOME`、`userData`、CDP 调试脚本已停止并清理；真实主窗口的 DevTools 诊断监听已通过重载 renderer 清掉，并恢复到本会话。真实主窗口另有我新建的 `/home/g/dsh-wsl-drag-test` 新会话（含未发送的 `README.md` 引用 chip，未发送任何消息）。
+
+### 仍未解决的问题
+
+用户重启后的真实主窗口中，**物理鼠标从文件行拖到 composer 仍没有可复现的通过证据**。已排除的部分：版本/构建未刷新、register/探针/DropZone 缺失、草稿不可编辑、目标被遮挡、引用插入路径失效、隔离宿主不工作。仍需在一个真实系统鼠标拖拽上同时看到主窗口的 `dragstart → dragover → drop`，或者确定用户实际拖拽命中的不是可拖的文件行。CUA 当前没有 system input，本会话内无法补上这一次物理拖拽；不能据隔离实例通过就宣称该用户问题的根因已经消除。
