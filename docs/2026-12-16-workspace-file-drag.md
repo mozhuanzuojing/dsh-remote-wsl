@@ -39,7 +39,7 @@
 ### 不变量（以及对应的可执行反向断言）
 
 - **不变量 1：只有 navigator 内的 WSL UNC 文件行会被增强，且无法安全表示的路径不生成引用。**
-  反向断言：`test/workspace-file-drag-controller.test.ts` 用假 DOM 对 navigator 内/外、本机盘符、普通 SMB、无预览 `span` 主操作、含 `\` 的 Linux 文件名、扩展 UNC 前缀、缺前导 `\\` 的 WSL 写法逐一触发 `pointerdown`，断言只有可表示/可归一化的 WSL UNC 行获得 `draggable="true"`；`test/workspace-file-drag-ref.test.ts` 对 12 种带 `/` 的写法变体断言归一化后的 ref，对空值/根/POSIX/控制字符/双引号/带 `/` 的子路径反斜杠断言返回 undefined，并对纯反斜杠无 `/`（`\\?\UNC\`、缺前导等）断言 fail-closed；语法拒绝用例也采用带 `/` 的形态，避免被无 `/` 门控提前拒绝而变成假覆盖。
+  反向断言：`test/workspace-file-drag-controller.test.ts` 用假 DOM 对 navigator 内/外、本机盘符、普通 SMB、无预览 `span` 主操作、含 `\` 的 Linux 文件名、扩展 UNC 前缀、缺前导 `\\` 的 WSL 写法逐一触发 `pointerdown`，断言只有可表示/可归一化的 WSL UNC 行获得 `draggable="true"`；`test/workspace-file-drag-ref.test.ts` 对 12 种带 `/` 的写法变体断言归一化后的 ref，对空值/根/POSIX/控制字符/双引号/带 `/` 的子路径反斜杠断言返回 undefined，并对纯反斜杠无 `/`（`\\?\UNC\`、缺前导等）断言 fail-closed；语法拒绝用例也采用带 `/` 的形态，避免被无 `/` 门控提前拒绝而变成假覆盖；`isNormalizableWslUncFile` 的边界断言确认它只承诺归一化——尾部 `/`、`.`/`..`、引号/控制字符可使谓词为 true，但 `wslFileReference` 的 label/字符检查会返回 undefined，不能被当作引用门控复用。
 - **不变量 2：本功能不使用对话框的两个既有拖拽 MIME。**  
   反向断言：单测断言 MIME 常量 ≠ `Files`、≠ `application/x-dsh-file`；控制器测试断言 `dataTransfer` 写出的键只有 `application/x-dsh-remote-wsl-file`；契约门禁断言 DSH 附件 drop 的 MIME 闭集仍是 `Files` + `FILE_DRAG_TOKEN_TYPE`；实机 `dragstart` 的 `dataTransfer.types` 同值佐证。
 - **不变量 3：投放不依赖或修改系统文件拖拽的处理器。**  
@@ -73,14 +73,14 @@
 
 | 项目 | 结果 |
 |---|---|
-| `node --experimental-strip-types --test test/workspace-file-drag-ref.test.ts test/workspace-file-drag-controller.test.ts test/workspace-file-drag-i18n.test.ts` | **21 pass / 0 fail**（11 + 7 + 3）；另在 WSL Debian 的 Linux Node v26.13.1 跑同组 21 pass / 0 fail |
+| `node --experimental-strip-types --test test/workspace-file-drag-ref.test.ts test/workspace-file-drag-controller.test.ts test/workspace-file-drag-i18n.test.ts` | **22 pass / 0 fail**（12 + 7 + 3）；另在 WSL Debian 的 Linux Node v26.13.1 跑同组 22 pass / 0 fail |
 | 0.13.1 归一化：`wsl$`、正/混合斜杠、`\\?\UNC\` / `//?/UNC/` / `\\.\UNC\`、`\\?\wsl.localhost\…`、缺前导 `\\`、多余前导斜杠（均带 `/` 子路径边界） | 12 种带 `/` 的写法变体归一到同一规范 ref；`wsl$` 保留原主机名；POSIX/盘符/普通 SMB 仍为 undefined；带 `/` 的子路径含 `\` 仍 fail-closed；纯反斜杠无 `/`（含 `\\?\UNC\` 与缺前导纯反斜杠）全部拒绝，见 `test/workspace-file-drag-ref.test.ts` |
 | `npm run typecheck` | 通过（0 error） |
 | `npm run build` | 通过；`lib/client.js` 约 162.1kb，含控制器拆分、失败 Toast 接线与路径归一化 |
 | `npm run check:drag-contract` | **PASS 11/11**（DSH 0.3.0-rc.2）；清掉 `DSH_INSTALL_DIR`、只留 `DSH_NODE_EXECUTABLE` 时同样 PASS（从 exe 推导） |
 | 门禁反向断言：把已安装 DSH 的 `FileTree.tsx` 复制到临时目录，只删掉 **file 行**的 `data-files-path` 属性 | **FAIL 2/11，exit 1**（directory 行仍在不会让它假绿） |
 | 门禁 SKIP 语义：清掉 DSH 环境变量 | `--optional` → 明确 SKIP、exit 0；同环境加 `DSH_DRAG_CONTRACT_REQUIRED=1` → ABORT、exit 2 |
-| `npm run verify`（语法+契约+preset+banner+类型+全部测试+可选拖拽契约） | 通过；tests 403，pass 390，skipped 13，fail 0；本轮 DSH 环境下尾部契约 11/11 PASS |
+| `npm run verify`（语法+契约+preset+banner+类型+全部测试+可选拖拽契约） | 通过；tests 404，pass 391，skipped 13，fail 0；本轮 DSH 环境下尾部契约 11/11 PASS |
 | 复核·原生拖拽 `README.md` → composer | 成功；Lexical 中 chip `{source:"reference", ref:"@\\\\wsl.localhost\\debian-u8-1\\home\\g\\dsh-wsl-drag-test\\README.md", label:"README.md", appearance:"file", invalid:false}` |
 | 复核·原生拖拽 `hello world.md` → composer | 成功；ref 为 `@"\\\\wsl.localhost\\debian-u8-1\\home\\g\\dsh-wsl-drag-test\\hello world.md"`，与前一个 chip 并存；拖后三个行内按钮 `draggable` 均为 null，`[data-drop-zone]` 为 0 |
 | 复核·`dragstart` 数据 | `dataTransfer.types === ["application/x-dsh-remote-wsl-file"]`；不出现 `Files` / `application/x-dsh-file`；DropZone/Toast/ReferenceIconRegular 在真实页面的 `__dshRwUI` 均为 function |

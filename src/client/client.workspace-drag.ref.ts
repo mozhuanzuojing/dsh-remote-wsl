@@ -54,7 +54,11 @@ function normalizeWslUncPath(path: unknown): string | undefined {
 	return canonical.replace(/\//g, "\\");
 }
 
-/** @returns 是否是可归一化/引用的 WSL UNC 文件路径（拒绝无 `/` 的纯反斜杠、目录根、盘符、普通共享或 POSIX）。 */
+/**
+ * @returns 路径是否能通过 WSL UNC 写法归一化（要求带 `/` 子路径边界；拒绝无 `/` 的纯反斜杠、
+ * 发行版根、盘符、普通共享或 POSIX）。**只表示可归一化，不表示可生成引用**：空文件名
+ * （如尾部 `/`）、`.`/`..`、双引号/控制字符由 `wslFileReference` 的 label 与字符检查再拒绝。
+ */
 export function isNormalizableWslUncFile(path: unknown): boolean {
 	return normalizeWslUncPath(path) !== undefined;
 }

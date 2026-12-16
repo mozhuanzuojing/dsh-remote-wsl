@@ -136,3 +136,16 @@ test('语法无法安全表示的路径返回 undefined，而不是发出一条�
 test('没有文件名的尾部斜杠路径不生成引用', () => {
   assert.equal(wslFileReference(String.raw`\\wsl.localhost\Ubuntu\home\g\dir/`), undefined);
 });
+
+test('isNormalizableWslUncFile 只承诺可归一化，不等于可生成引用', () => {
+  for (const path of [
+    String.raw`\\wsl.localhost\Ubuntu\home\g\dir/`,
+    String.raw`\\wsl.localhost\Ubuntu\home\g\proj/.`,
+    String.raw`\\wsl.localhost\Ubuntu\home\g\proj/..`,
+    String.raw`\\wsl.localhost\Ubuntu\home\g\proj/a"b.txt`,
+    String.raw`\\wsl.localhost\Ubuntu\home\g\proj/a` + '\u0007' + 'b.txt',
+  ]) {
+    assert.equal(isNormalizableWslUncFile(path), true, `语法上可归一化：${JSON.stringify(path)}`);
+    assert.equal(wslFileReference(path), undefined, `引用级检查拒绝：${JSON.stringify(path)}`);
+  }
+});
