@@ -32,8 +32,9 @@ export function isWslUncPath(path: unknown): path is string {
  * 从 DSH 文件树 key 取文件名。
  *
  * DSH 0.3.0-rc.2 的 `childPath` 以 `/` 追加子项，所以 UNC 根的混合路径形如
- * `\\wsl.localhost\Ubuntu\home\g\proj/README.md`：取最后一个 `/` 之后的部分才能保住
- * Linux 文件名里合法的 `\`。没有 `/` 的纯 UNC 路径退回最后一个 `\`。
+ * `\\wsl.localhost\Ubuntu\home\g\proj/README.md`。取最后一个 `/` 之后的部分得到显示名；
+ * 文件名含 `\` 的键会由 `wslFileReference` 明确拒绝（见那边的不变量）。没有 `/` 的
+ * 纯 UNC 路径退回最后一个 `\`（只用于诊断，不用于生成引用）。
  */
 export function fileNameOfTreePath(path: string): string {
 	const slash = path.lastIndexOf("/");
@@ -49,11 +50,20 @@ export function fileNameOfTreePath(path: string): string {
  * 这样模型收到的 `@…` 与发送后由 DSH 解析的文件引用一致。含空白时用 DSH 的
  * `@"…"` 语法；含双引号或控制字符时语法无法安全表示，返回 undefined。
  *
+ * 反斜杠不变量：DSH 树 key 是「UNC 根 + `/` + 子路径」，只有 `/` 是 DSH 追加的分隔符；
+ * 根里的 `\` 是 UNC 的原生分隔符。子路径里一旦出现 `\`，它要么是 Linux 文件名里的字面
+ * 反斜杠（UNC 没有转义，发送后会被 `parseUnc`/Windows 当目录分隔符，指向另一个文件），
+ * 要么来自非 DSH 树 key 的路径。没有 `/` 的纯反斜杠 UNC 也无法证明文件名不含 `\`。
+ * 两种都 fail-closed 返回 undefined（与 `src/unc-path.ts` 的 `wslUncPath` 拒绝不变量同源）。
+ *
  * @param path - 文件树行 `data-files-path` 的原始值。
  * @returns 引用对象；不是 WSL UNC 文件路径或语法不可表示时为 undefined。
  */
 export function wslFileReference(path: unknown): WorkspaceFileReference | undefined {
 	if (!isWslUncPath(path)) return undefined;
+	const boundary = path.indexOf("/");
+	if (boundary < 0) return undefined;
+	if (path.slice(boundary + 1).includes("\\")) return undefined;
 	const label = fileNameOfTreePath(path);
 	if (label === "" || label === "." || label === "..") return undefined;
 	const canonical = path.replace(/\//g, "\\");

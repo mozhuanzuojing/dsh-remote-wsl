@@ -54,16 +54,19 @@ test('DSH 树 key 的混合分隔符规范成反斜杠 UNC，引用形状与 DSH
   assert.equal(isWslUncPath(reference?.ref.slice(1)), true);
 });
 
-test('Linux 文件名中的反斜杠不会截断 label（子树以 / 追名）', () => {
+test('Linux 文件名中的反斜杠必须拒绝（UNC 无法转义，不能生成指向别的文件的引用）', () => {
   const path = String.raw`\\wsl.localhost\Ubuntu\home\g\proj/a\b.txt`;
   assert.equal(fileNameOfTreePath(path), String.raw`a\b.txt`);
-  assert.equal(wslFileReference(path)?.label, String.raw`a\b.txt`);
+  assert.equal(wslFileReference(path), undefined);
+  // 正斜杠根 / 多级子目录同样按文件段处理
+  assert.equal(wslFileReference('//wsl.localhost/Ubuntu/home/g/proj/a\\b.txt'), undefined);
+  assert.equal(wslFileReference(String.raw`\\wsl.localhost\Ubuntu\home\g\proj/sub/a\b.txt`), undefined);
 });
 
-test('纯反斜杠 UNC（没有 /）从最后一个 \\ 取文件名', () => {
+test('没有 DSH 追加 / 的纯反斜杠 UNC 无法证明文件名不含 \\ ⇒ fail-closed', () => {
   const path = String.raw`\\wsl.localhost\Ubuntu\home\g\plain.md`;
   assert.equal(fileNameOfTreePath(path), 'plain.md');
-  assert.equal(wslFileReference(path)?.ref, `@${path}`);
+  assert.equal(wslFileReference(path), undefined);
 });
 
 test('含空白的路径用 DSH 的 @"…" 语法，引用仍是可表示的文件路径', () => {

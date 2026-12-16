@@ -8,17 +8,28 @@
  * 读取 app.asar 需要 Electron 的 asar-aware fs：普通 Node 运行本脚本时，若有
  * DSH_NODE_EXECUTABLE 就以 ELECTRON_RUN_AS_NODE=1 重新执行自身。
  *
- * 用法：npm run check:drag-contract
- * 退出码：0 全过；1 有断言失败；2 环境缺失（读不到已安装 DSH）。
+ * 用法：
+ *   npm run check:drag-contract            严格：无 DSH 环境退出 2
+ *   npm run check:drag-contract:optional   验证链用：无 DSH_NODE_EXECUTABLE 时明确 SKIP（退出 0）
+ *   DSH_DRAG_CONTRACT_REQUIRED=1 时 --optional 也不允许 SKIP（退出 2）
+ * 退出码：0 全过（或明确 SKIP）；1 有断言失败；2 环境缺失（读不到已安装 DSH）。
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+const optional = process.argv.includes("--optional") && process.env.DSH_DRAG_CONTRACT_REQUIRED !== "1";
 
 if (process.versions.electron === undefined) {
   const exe = process.env.DSH_NODE_EXECUTABLE;
   if (!exe) {
+    if (optional) {
+      console.log(
+        "SKIP 未检出 DSH_NODE_EXECUTABLE：本机没有可读取的已安装 DSH（app.asar），文件树/投放契约未运行。SKIP 不是通过；设 DSH_DRAG_CONTRACT_REQUIRED=1 可把 SKIP 变红。",
+      );
+      process.exit(0);
+    }
     console.error(
       "ABORT: 本门禁要读取已安装 DSH（app.asar）。请设置 DSH_NODE_EXECUTABLE（DeepSeek Harness.exe）后重跑。",
     );
@@ -28,12 +39,38 @@ if (process.versions.electron === undefined) {
     stdio: "inherit",
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
   });
+  if (result.error) {
+    console.error(`ABORT: 无法以 ELECTRON_RUN_AS_NODE 启动 DSH_NODE_EXECUTABLE：${result.error.message}`);
+    process.exit(2);
+  }
   process.exit(result.status ?? 2);
 }
 
-const installDir = process.env.DSH_INSTALL_DIR;
-if (!installDir || !existsSync(join(installDir, "package.json"))) {
-  console.error("ABORT: DSH_INSTALL_DIR 未指向已安装的 @deepseek-ai/dsh。");
+/** 优先 DSH_INSTALL_DIR；未设置时从 DSH_NODE_EXECUTABLE 同级的 resources/app.asar 推导。 */
+function locateInstallDir(): string | undefined {
+  const declared = process.env.DSH_INSTALL_DIR;
+  if (declared && existsSync(join(declared, "package.json"))) return declared;
+  const exe = process.env.DSH_NODE_EXECUTABLE;
+  if (exe) {
+    const derived = join(
+      dirname(exe),
+      "resources",
+      "app.asar",
+      "dsh",
+      "node_modules",
+      "@deepseek-ai",
+      "dsh",
+    );
+    if (existsSync(join(derived, "package.json"))) return derived;
+  }
+  return undefined;
+}
+
+const installDir = locateInstallDir();
+if (installDir === undefined) {
+  console.error(
+    "ABORT: 找不到已安装的 @deepseek-ai/dsh。设置 DSH_INSTALL_DIR，或确保 DSH_NODE_EXECUTABLE 指向 DeepSeek Harness.exe（将从同级 resources/app.asar/dsh 推导）。",
+  );
   process.exit(2);
 }
 const scopeDir = resolve(installDir, "..");
@@ -95,9 +132,19 @@ const checks: readonly Check[] = [
     ],
   },
   {
-    label: "ui-primitives 导出 DropZone 与 ReferenceIconRegular",
+    label: "ui-primitives 导出 DropZone、Toast 与 ReferenceIconRegular（目标/失败提示原语）",
     file: "dsh-client-ui-primitives/src/client/index.ts",
-    contains: ["export { DropZone }", "ReferenceIconRegular"],
+    contains: ["export { DropZone }", "export { Toast }", "ReferenceIconRegular"],
+  },
+  {
+    label: "conversation.input.overlay 仍是 session 作用域 list 槽（隐藏探针登记 composer）",
+    file: "dsh-client-ui-conversation/src/client/contract/slots.ts",
+    contains: ["'conversation.input.overlay': { kind: 'list'; scope: 'session' }"],
+  },
+  {
+    label: "ui-renderer 的 standard props 仍提供 useDocumentPortal（shell.overlay 的 body portal）",
+    file: "dsh-client-ui-renderer/src/client/renderer.ts",
+    contains: ["useDocumentPortal: () => Portal"],
   },
 ];
 
