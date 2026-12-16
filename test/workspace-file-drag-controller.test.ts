@@ -248,12 +248,16 @@ test('只增强 [data-files-navigator] 内的 WSL UNC 文件行；本机/共享/
   const smb = makeRow(String.raw`\\server\share\README.md`);
   const outside = makeRow(WSL_FILE, { inNavigator: false });
   const backslashName = makeRow(BACKSLASH_NAME_FILE);
+  const extendedUnc = makeRow(String.raw`\\?\UNC\wsl.localhost\Ubuntu\home\g\proj/extended.md`);
+  const missingLeading = makeRow('wsl.localhost/Ubuntu/home/g/proj/missing-leading.md');
 
-  for (const row of [wsl, wslNoViewer, local, smb, outside, backslashName]) {
+  for (const row of [wsl, wslNoViewer, local, smb, outside, backslashName, extendedUnc, missingLeading]) {
     pointerDown(doc, row.action);
   }
   assert.equal(wsl.action.getAttribute('draggable'), 'true');
   assert.equal(wslNoViewer.action.getAttribute('draggable'), 'true', '无预览文件（span 主操作）也应可拖');
+  assert.equal(extendedUnc.action.getAttribute('draggable'), 'true', '扩展 UNC 前缀应自动识别');
+  assert.equal(missingLeading.action.getAttribute('draggable'), 'true', '缺前导 \\\\ 的写法应自动补齐');
   assert.equal(local.action.getAttribute('draggable'), null);
   assert.equal(smb.action.getAttribute('draggable'), null);
   assert.equal(outside.action.getAttribute('draggable'), null, 'navigator 外的复用树不增强');
@@ -262,6 +266,8 @@ test('只增强 [data-files-navigator] 内的 WSL UNC 文件行；本机/共享/
   doc.fire('pointerup', {});
   assert.equal(wsl.action.getAttribute('draggable'), null);
   assert.equal(wslNoViewer.action.getAttribute('draggable'), null);
+  assert.equal(extendedUnc.action.getAttribute('draggable'), null);
+  assert.equal(missingLeading.action.getAttribute('draggable'), null);
   controller.dispose();
 });
 
@@ -295,7 +301,7 @@ test('dragstart 只写独立 MIME；目标只含可编辑/可插入/未被遮挡
   controller.registerComposer(s4, 's4');
   wireTopmost(doc, [s1, s2, s3, s4], new Set([s4]));
 
-  const row = makeRow(WSL_FILE);
+  const row = makeRow(String.raw`\\?\UNC\wsl.localhost\Ubuntu\home\g\proj/README.md`);
   const transfer = new FakeDataTransfer();
   pointerDown(doc, row.action);
   dragStart(doc, row.action, transfer);
@@ -315,6 +321,7 @@ test('dragstart 只写独立 MIME；目标只含可编辑/可插入/未被遮挡
   assert.equal(transfer.data.has('application/x-dsh-file'), false);
   assert.equal(transfer.effectAllowed, 'copy');
   assert.deepEqual(drag.reference, wslFileReference(row.row.getAttribute('data-files-path')));
+  assert.equal(drag.reference.ref, String.raw`@\\wsl.localhost\Ubuntu\home\g\proj\README.md`);
 
   doc.fire('dragend', {});
   assert.equal(controller.getSnapshot().drag, undefined);

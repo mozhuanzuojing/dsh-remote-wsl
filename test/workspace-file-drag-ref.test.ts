@@ -24,6 +24,42 @@ test('只接受带发行版与文件段的 WSL UNC 文件路径', () => {
   assert.equal(isWslUncPath(String.raw`\\wsl.localhost\My Distro\home\a`), true);
 });
 
+test('自动识别/归一化：正斜杠、扩展 UNC 前缀、缺前导 \\、多余前导斜杠都规范成反斜杠 UNC', () => {
+  const expected = String.raw`@\\wsl.localhost\Ubuntu\home\g\proj\README.md`;
+  for (const input of [
+    HYBRID,
+    '//wsl.localhost/Ubuntu/home/g/proj/README.md',
+    String.raw`\\?\UNC\wsl.localhost\Ubuntu\home\g\proj\README.md`,
+    '//?/UNC/wsl.localhost/Ubuntu/home/g/proj/README.md',
+    String.raw`\\.\UNC\wsl.localhost\Ubuntu\home\g\proj/README.md`,
+    String.raw`\\?\wsl.localhost\Ubuntu\home\g\proj/README.md`,
+    String.raw`\\wsl.localhost/Ubuntu/home/g/proj/README.md`,
+    String.raw`wsl.localhost\Ubuntu\home\g\proj/README.md`,
+    'wsl.localhost/Ubuntu/home/g/proj/README.md',
+    String.raw`\wsl.localhost\Ubuntu\home\g\proj/README.md`,
+    '/wsl.localhost/Ubuntu/home/g/proj/README.md',
+    String.raw`\\\\wsl.localhost\Ubuntu\home\g\proj/README.md`,
+  ]) {
+    assert.equal(isWslUncPath(input), true, `应识别 ${JSON.stringify(input)}`);
+    const reference = wslFileReference(input);
+    assert.equal(reference?.ref, expected, `应归一化 ${JSON.stringify(input)}`);
+    assert.equal(reference?.label, 'README.md', `label 应来自归一化后的路径：${JSON.stringify(input)}`);
+  }
+});
+
+test('wsl$ 旧主机名自动识别且保留，不强制改写成 wsl.localhost', () => {
+  for (const input of [
+    String.raw`\\wsl$\Ubuntu\home\g\proj/README.md`,
+    String.raw`wsl$\Ubuntu\home\g\proj/README.md`,
+    String.raw`\\?\UNC\wsl$\Ubuntu\home\g\proj/README.md`,
+    '//wsl$/Ubuntu/home/g/proj/README.md',
+  ]) {
+    const reference = wslFileReference(input);
+    assert.equal(reference?.ref, String.raw`@\\wsl$\Ubuntu\home\g\proj\README.md`, input);
+    assert.equal(reference?.label, 'README.md', input);
+  }
+});
+
 test('本机盘符、普通网络共享、POSIX 路径、发行版根、空值都不被增强', () => {
   for (const value of [
     String.raw`C:\proj\a.txt`,
@@ -63,10 +99,16 @@ test('Linux 文件名中的反斜杠必须拒绝（UNC 无法转义，不能生�
   assert.equal(wslFileReference(String.raw`\\wsl.localhost\Ubuntu\home\g\proj/sub/a\b.txt`), undefined);
 });
 
-test('没有 DSH 追加 / 的纯反斜杠 UNC 无法证明文件名不含 \\ ⇒ fail-closed', () => {
+test('纯反斜杠的规范 UNC（没有 /）按 UNC 语义接受；所有 \\ 都是分隔符', () => {
   const path = String.raw`\\wsl.localhost\Ubuntu\home\g\plain.md`;
   assert.equal(fileNameOfTreePath(path), 'plain.md');
-  assert.equal(wslFileReference(path), undefined);
+  assert.equal(isWslUncPath(path), true);
+  assert.equal(wslFileReference(path)?.ref, `@${path}`);
+  assert.equal(wslFileReference(path)?.label, 'plain.md');
+  // 纯反斜杠里无法区分“文件名 \”与分隔符：按 UNC 语义，最后一段是 b.txt。
+  const nested = String.raw`\\wsl.localhost\Ubuntu\home\g\proj\a\b.txt`;
+  assert.equal(wslFileReference(nested)?.label, 'b.txt');
+  assert.equal(wslFileReference(nested)?.ref, `@${nested}`);
 });
 
 test('含空白的路径用 DSH 的 @"…" 语法，引用仍是可表示的文件路径', () => {
