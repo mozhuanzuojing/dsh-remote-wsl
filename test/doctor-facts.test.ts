@@ -53,6 +53,7 @@ test('collectDoctorFacts：探针抛错不冒泡，落成 fail/skip', async () =
       readMeminfo: () => {
         throw new Error('mboom');
       },
+      readBwrap: () => null, // 这组只测抛错隔离；bwrap 专用探针见后面的用例
     },
   );
   assert.equal(facts.distrosReadFailed, true);
@@ -95,6 +96,7 @@ test('正常路径：内存进 facts，verdict 由 doctorReport 计算', async (
       resolveVersion: () => ({ version: '0.2.2' }),
       readDaemonMeta: () => ({ slot: 8731, pid: 1, version: '1' }),
       readMeminfo: () => MEMINFO,
+      readBwrap: () => null,
     },
   );
   assert.deepEqual(facts.memory, { totalMB: 15997, freeMB: 2000, swapUsedPct: 100 });
@@ -112,4 +114,50 @@ test('结构纪律：doctor-facts.ts 不出现 child_process / wsl.exe（诊断�
   assert.equal(/node:child_process/.test(src), false, '不得 import child_process');
   assert.equal(/\bwsl\.exe\b/.test(src), false, '不得 spawn wsl.exe');
   assert.equal(/\bspawn(Sync)?\(/.test(src), false, '不得 spawn 任何进程');
+});
+
+test('bwrap 探针：启用 execHost 且目标可用时才查；结果进 facts，缺 bwrap 让 doctor 报 warn', async () => {
+  let calls = 0;
+  const probes = {
+    listDistros: async () => ['D'],
+    resolveVersion: () => ({ version: '0.3.0' }),
+    readDaemonMeta: () => ({ slot: 1, pid: 1, version: '1' }),
+    readMeminfo: () => MEMINFO,
+    readBwrap: (d) => {
+      calls += 1;
+      assert.equal(d, 'D');
+      return { present: false, searched: ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'] };
+    },
+  };
+  const facts = await collectDoctorFacts({ config: CFG }, probes);
+  assert.equal(calls, 1);
+  assert.deepEqual(facts.bwrap, { present: false, searched: ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'] });
+  const report = doctorReport(facts);
+  assert.equal(report.checks.find((c) => c.id === 'bwrap')!.status, 'warn');
+
+  // execHost:false（回退旧行为）⇒ 不查 bwrap
+  calls = 0;
+  const off = await collectDoctorFacts({ config: { ...CFG, execHost: false } }, probes);
+  assert.equal(calls, 0);
+  assert.equal(off.bwrap, null);
+
+  // 目标缺失 ⇒ 不查（缺失发行版上不做 UNC 探测）
+  calls = 0;
+  const missing = await collectDoctorFacts({ config: { ...CFG, distro: 'Nope' } }, { ...probes, listDistros: async () => ['Other'] });
+  assert.equal(calls, 0);
+  assert.equal(missing.bwrap, null);
+
+  // 探针抛错不冒泡 → null（skip）
+  const boom = await collectDoctorFacts(
+    { config: CFG },
+    { ...probes, readBwrap: () => { throw new Error('bboom'); } },
+  );
+  assert.equal(boom.bwrap, null);
+});
+
+test('readBwrapViaUnc：发行版没在跑（UNC 读不到 /proc/meminfo）→ null，不谎报缺 bwrap', async () => {
+  const { readBwrapViaUnc } = await import('../src/doctor-facts.ts');
+  // 用一个必然不存在的发行版名：existsSync(\\wsl.localhost\<name>\proc\meminfo) 为 false → null
+  const r = readBwrapViaUnc(`no-such-distro-${process.pid}`);
+  assert.equal(r, null);
 });

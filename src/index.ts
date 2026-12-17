@@ -31,6 +31,7 @@ import { apply as applyWslPreset } from './preset.ts';
 import { apply as applyWorldRoute } from './world-route.ts';
 import { installSubprocessBridgeFromContext } from './subprocess-bridge.ts';
 import { installUncWriteBridge } from './fs-unc-bridge.ts';
+import { installExecHostWsl } from './exec-host-wsl.ts';
 
 import { normalizeConfig, configDetection } from './config.ts';
 /** Stable Loader identity. */
@@ -298,6 +299,9 @@ export function apply(ctx, rawConfig = {}) {
   // 2026-10-30：官方右侧栏 Terminal 读宿主 `subprocess`（不是 preset 的 isolate provider）。
   // WSL 会话的 cwd 是 UNC；在这里把 spawnTerminal 桥到 wsl.exe，否则会起 cmd.exe 并拒绝 UNC。
   installSubprocessBridgeFromContext(ctx, config);
+  // 0.14（DSH 0.3.0-rc.3+）：把本发行版注册为官方执行主机（ctx.execHosts）；只有
+  // 启用 exec-host bundle 且 `execHost !== false` 时才会出现，注册失败只记 startup.log。
+  installExecHostWsl(ctx, config);
   // 插件卸载时回收常驻进程（idle 定时器之外的第二道保险）。
   // ⚠️ disposer 必须**可等待**：早前写成 `void rt.close()`（不 await），宿主/测试一退出就把清理
   // 截断，WSL 侧会留下 .sh/.pid（2026-10-10 实测）。

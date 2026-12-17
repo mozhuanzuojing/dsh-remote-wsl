@@ -14,7 +14,7 @@
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.13.2**（已发布到 npm；已移除 WSL 文件拖拽） · 开发依据 DSH **0.3.0-rc.2** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.14.0**（已打 tag `v0.14.0`，**尚未发布到 npm**；新增官方执行主机 WSL 提供方） · 开发依据 DSH **0.3.0-rc.2**（exec-host 在 **0.3.0-rc.3** 实测） · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -80,6 +80,7 @@ flowchart LR
   - 18 个常用 Rust CLI（ripgrep、fd、ast-grep、sd、bat、tokei 等）的安装目录：核心 8 个在守护启动时后台预热（可用 `--no-provision` 关掉，测试/CI 用），`grep` / `glob` 缺 rg / fd 时按需装，任意项可用 `wsl_tools action=install` 装到 `~/.local/bin`。
   - **下载会校验 sha256，且校验结论是可见的**：`verified` 取 `ok`（官方摘要：GitHub API `digest` 或发布页校验文件）、`pinned`（只有内置 TOFU 摘要）、`unavailable`（上游没有任何摘要 ⇒ 本次没校验，会写进结果说明）、`mismatch`（不匹配 ⇒ **拒绝安装**）。内置摘要表覆盖 18 个兜底 URL，其中 5 项与官方来源逐字相等，其余 13 项该版本上游未发布摘要 ⇒ **TOFU pin**：只保证「与钉住的那一份一致」，不证明上游未被入侵，因此记 `pinned` 而不是 `ok`。
   - 文件工具按 host 的 `workspace-write` 策略做真实路径围栏（符号链接祖先也被解析后再判定，越界返回 `FS_SANDBOX_DENIED`）；`watch` 在 host 契约里没有入口，插件保留实现但不依赖它。
+  - **官方执行主机（exec-host，实验，2026-12-17，v0.14.0，未发布 npm）**：根插件也会把本发行版注册进 DSH 0.3 的 `ctx.execHosts`——新建会话的主机选择器里多一个 `wsl-<distro>`。选中它的会话里，官方 `read/write/edit/apply_patch/grep/glob/bash` 经 `wsl.exe` → `daemon.js serve --stdio` 在 WSL 内执行；文件规则、围栏、搜索、bash 回收全部复用官方实现。默认 `execHost: true`（没有 exec-host bundle 时自动无事发生），`execHost: false` 回退旧行为。**Desktop 宿主是 Electron 的 V8 15.2，WSL 标准 Node 是 V8 14.6，官方 `node:v8` 协议帧在两个方向中有一个方向读不了**（实测，详见 [docs/2026-12-17-exec-host-wsl.md](docs/2026-12-17-exec-host-wsl.md)）⇒ 本插件在 `wsl.exe` 两端加了一层带类型标签 JSON 的透明转码 relay；`daemon.js` 与官方 registry 原样使用。边界：大结果仍受 exec-host 的 `FS_TOO_LARGE`/单块 `streamText` 限制；WSL 无 `bwrap` 时受限 `bash` 会 `SANDBOX_UNAVAILABLE`（文件围栏不受影响）；选中 WSL 主机时其它不支持 exec-host 的工具由官方 `HOST_UNSUPPORTED` 拒绝；客户端文件树/终端/diff 仍在本机。
 - **版本对齐**：桌面版本从 `primary-runtime/runtime.json` 读；WSL pin 落 `~/.dsh/.desktop-version-pin`。`wsl_status` 报漂移，`wsl_sync_version` 修复，`backgroundWarm` 负责后台预热。守护不会因版本不一致被自动杀掉——要换版本走显式 `wsl_daemon action=restart`。
 - **路径互转**：`wsl_path` 只做字符串转换，不创建目录、不改文件；路径走 argv 位置参数，含空格/引号/`$(...)` 也保持字面量。
 - **主题**：跟随 DSH 的浅色 / 深色（面板只读宿主 CSS 变量，不写死颜色）。
@@ -282,6 +283,10 @@ wsl -d $distro --exec bash -lc 'echo $HOME'
 | `shellMaxOutputBytes` | `65536` | 原生 `bash` 每条流保留的字节上限；超出丢弃并标 `truncated`（本轮**不落 spill 文件**） |
 | `shellGraceMs` | `3000` | 原生 `bash` 被 kill 时 SIGTERM → SIGKILL 的宽限 |
 | `dshVersion` | `''` | 空 = 跟随桌面；也可钉死某个版本 |
+| `execHost` | `true` | 是否把本发行版注册为 DSH 官方执行主机（需要宿主启用 exec-host bundle + `ctx.execHosts`；DSH ≥ 0.3.0-rc.3 实测）。`false` = 完全不注册，回退旧行为 |
+| `execHostHandle` / `execHostDisplayName` | 空 | 主机标识 / 选择器显示名；空 = `wsl-<distro>` / `WSL · <distro>`。handle 与其他提供方冲突时只记 startup.log，不冒泡 |
+| `execHostNode` | 空 | WSL 侧 node 命令或绝对路径；空 = 在补了 `~/.local/bin` 与 mise shims 的 PATH 上解析 `node` |
+| `execHostRipgrep` | 空 | WSL 侧 ripgrep 绝对路径；空 = 先 `~/.local/bin/rg`，再 PATH 上的 POSIX `rg`。找不到时 grep/glob 在主机上明确失败 |
 
 ## 使用
 
@@ -367,6 +372,17 @@ v5 的两条改动：
 
 诊断开关：`DSH_RWSL_FS_POOL=0` 退回短连接、`DSH_RWSL_FS_BATCH=0` 只池化不批量。
 
+#### 官方执行主机：`wsl-<distro>`（exec-host，实验，2026-12-17）
+
+这是「让 DSH 官方执行主机机制选 WSL」的那条路，和上面的 WSL preset 并存，默认互不影响：
+
+- **用法**：确认 profile 的 bundles 里有 `@deepseek-ai/dsh-client-ui-exec-host`（公开包，DSH 0.3.0-rc.3 自带）；重启 DSH 后新建会话，在输入框右侧的主机选择器里选 `WSL · <distro>`（handle `wsl-<distro>`），再选一个 WSL 目录。此后 `read` / `write` / `edit` / `apply_patch` / `grep` / `glob` / `bash` 在 WSL 内执行。`wsl_status` 等不支持 exec-host 的插件工具在选中 WSL 主机时会被官方 `HOST_UNSUPPORTED` 拒绝；切回「本机」即可。
+- **实现**：`src/exec-host-wsl.ts`（transport / 注册 / 上传）+ `src/exec-host-wsl-relay.ts`（WSL 内侧 relay 与 V8 帧转码）。首次连接把当前安装的 `@deepseek-ai/dsh-exec-host/daemon.js` 与 relay 上传到 `~/.cache/dsh/remote-wsl/exec-host/`（sha256 校验后原子 mv），然后每次连接 `wsl.exe -d <distro> --cd <home> --exec bash -c '… node relay-….js daemon-….js serve --stdio --ripgrep …'`。不经过 sshd / 密钥 / 主机指纹。
+- **为什么要 relay**：DSH 0.3.0-rc.3 的 exec-host 帧是 `4 字节大端长度 + node:v8`；本机 Desktop 宿主是 Electron 的 Node 24.22.3（**V8 15.2-electron**），WSL 标准 Node 26.13.1 是 **V8 14.6**，实测 Electron `v8.serialize` 的字节 WSL Node `deserialize` 会报 `invalid or unsupported version`（标准 Node 24↔26 之间互相没事；官方 SSH provider 在 Desktop 上同理会撞上）。relay 把每一帧的**值**换成带类型标签的 JSON（支持 plain object/array/Buffer/TypedArray/Date/Map/Set/Error/URL 等）让两端各用自己的 V8 重新序列化；不改协议语义，也不改官方 daemon。上游若修复线格式，relay 可删。
+- **主机选择是执行位置，不是文件可见性**：默认每个会话一台执行主机（`tool-exec-host` 的 `switch` 风格）——不选 = 本机 Windows；选 `WSL · <distro>` = 该会话官方工具在 WSL 内执行。本机会话仍能用旧桥/`wsl_exec`/`wsl_agent`/`wsl_grep` 碰 WSL；WSL 主机会话仍可通过 `/mnt/d` 碰 Windows 卷（批量操作为 9P 慢路径，推荐 Windows 数据用本机会话）。同一会话要换边：UI 再选另一台主机；或 profile patch 给 `tool-exec-host` 设 `allowHostSwitch: true`（模型有 `list_host`/`change_host`）；每次调用自选主机用官方的 `style: parameter`。**不选择 WSL 仍可用**，只是官方工具在该会话走本机（旧 WSL preset/工具不受影响）。
+- **要装什么**：WSL 里已有符合 `engines` 的 Node 即可（本机 26.13.1 直接可用）；ripgrep 在 `~/.local/bin/rg` 或 PATH 上。想用 `workspace-write` 的 `bash` 还需 `sudo apt-get install -y bubblewrap`（没有时官方会 `SANDBOX_UNAVAILABLE` 明确拒绝，不会静默放开）。`wsl_doctor` 新增 **`exec-host 沙箱（bubblewrap）`** 只读检查：查 `/usr/bin/bwrap`、`/bin/bwrap`、`/usr/local/bin/bwrap`（不启动发行版），缺了给 warn 和 `sudo apt-get update && sudo apt-get install -y bubblewrap` 补救；它只影响受限 bash，文件读写/围栏不受影响；插件不自动跑 sudo。
+- **已知代价**：官方 exec-host 的 `maxMessageBytes` 默认 64MiB，单结果超一半或 `streamText` 会 `FS_TOO_LARGE`/单块（现有自研 fs 有 1MiB 分块流式）；JSON 转码对大文本有额外内存/CPU；`watch` 在 exec-host 没有消费方；客户端文件树/终端/diff 仍指向本机；只有支持 exec-host 的工具能迁过去。细节、验证记录与未验证边界见 [docs/2026-12-17-exec-host-wsl.md](docs/2026-12-17-exec-host-wsl.md)。
+
 ## 数据存在哪里
 
 - **Windows 侧配置**：`%USERPROFILE%\.dsh\profiles\<profile>\package.json` 与 `cordis.patch.yml`。
@@ -436,6 +452,7 @@ v5 的两条改动：
 | `src/fs-unc-bridge.ts` | standard preset 的 UNC 文件桥：写/编辑/patchText/deleteFile/moveFile + `/mnt` 解析与读取，绕过 9P DACL/DrvFs 限制 |
 | `src/preset.ts`、`src/search-tool.ts` | `wsl` preset、WSL 内 `grep` / `glob` 与 `wsl_tools` |
 | `src/shell-provider.ts` | WSL preset 里的 `ctx.shell` 替代实现（原生 `bash`：cwd 翻译 / 输出上限 / 超时 / 进程组回收） |
+| `src/exec-host-wsl.ts`、`src/exec-host-wsl-relay.ts` | 可选：把发行版注册为 DSH 官方执行主机（`ctx.execHosts`）；relay + V8 帧兼容转码在 WSL 侧运行 |
 | `src/client/` | client 半源码（TS；含 i18n 与全部 CSS） |
 | `lib/client.js` | client 构建产物（esbuild，`npm run build`，随包入库） |
 | `lib/*.js` | host 半构建产物（`tsc -p tsconfig.build.json`，随包入库；npm 安装形态的入口） |
@@ -508,6 +525,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 ## 更新日志与许可
 
+- **0.14.0（已打 tag `v0.14.0`，尚未发布到 npm，2026-12-17）WSL 成为 DSH 官方执行主机**：根插件新增可选 `execHost`（默认 true）——在宿主启用 `@deepseek-ai/dsh-client-ui-exec-host`（`ctx.execHosts`）时注册 `wsl-<distro>` 执行主机；`wsl.exe -d <distro> --exec node relay.js daemon.js serve --stdio` 启动官方 `@deepseek-ai/dsh-exec-host/daemon.js`，官方 `read/write/edit/apply_patch/grep/glob/bash` 在 WSL 内执行（文件规则、围栏、搜索、bash 回收复用官方实现）。新增 `src/exec-host-wsl.ts`（transport/注册/上传/配置）与 `src/exec-host-wsl-relay.ts`（WSL 侧 relay + 帧转码）：本机实测 DSH Desktop 的 Electron Node 24.22.3（V8 15.2-electron）与 WSL 标准 Node 26.13.1（V8 14.6）之间的 `node:v8` 协议帧互相读不了（标准 Node 24↔26 可互通；官方 SSH provider 在 Desktop 同理会失败），relay 把每帧的值以带类型标签 JSON 中转、两端各自 V8 重新序列化，不改官方 daemon/协议语义。配置 `execHostHandle/execHostDisplayName/execHostNode/execHostRipgrep`；`execHost: false` 完全回退。`wsl_doctor` 新增只读的 `exec-host 沙箱（bubblewrap）` 检查（缺时 warn + `sudo apt-get update && sudo apt-get install -y bubblewrap`；不影响文件工具）。验证：新增 18 条单测（exec-host transport/relay + doctor bwrap），全量 `npm test` 400 / 387 pass / 13 skip / 0 fail；Electron Node + 官方 `ExecHostRegistry` + `ExecHostFiles` + 真实 WSL daemon 的 harness 通过（capabilities、stat/read/write/listDir/delete、host.exec bash、host.ripgrep、连接复用；无 bwrap 时 `SANDBOX_UNAVAILABLE` 明确拒绝）；重启后 startup.log 确认注册 `handle=wsl-debian-u8-1`，但真实会话在 UI 中选中该主机并首次连接的最后一跳仍待人工验收。设计与边界：[docs/2026-12-17-exec-host-wsl.md](docs/2026-12-17-exec-host-wsl.md)。
 - **0.13.2（已发布，2026-12-16）删除右侧栏 WSL 工作区文件拖入对话框**：真实 Desktop 中该拖拽按用户反馈未能稳定工作，用户决定整体删除。恢复到 0.13.0 之前的基线行为：移除 `src/client/client.workspace-drag.*`、React/槽位接线与入口安装、i18n 的 `drag.*` 词条、三组拖拽单测、拖拽契约脚本、截图与拖拽设计与验证文档；`lib/client.js` 重新构建。`0.13.1` 曾发布该功能并做 WSL UNC 路径写法归一化，`0.13.2` 不再包含任何右侧栏文件拖入代码或测试。
 - **0.13.1（已发布到 npm，2026-12-16；0.13.2 已移除其拖拽功能）WSL 路径写法归一化**：为右侧栏 WSL 工作区文件拖入对话框补充 `wsl$`、正/混合斜杠、`\\?\UNC\` 等写法的规范化（该功能在 0.13.2 中整体移除。）
 - **0.13.0（未单独发布，2026-12-16；0.13.2 已移除其拖拽功能）WSL 工作区文件可拖入主对话框**：右侧栏 WSL UNC 文件行拖到 composer 时插入文件引用对象；0.13.1 发布后用户反馈真实 Desktop 无法稳定拖动，该功能已在 0.13.2 删除。

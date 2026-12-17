@@ -11,7 +11,7 @@
  * 依赖方向：`doctor.ts`（纯函数）← 本模块 ← {register-tools, explorer}；本模块只依赖
  * `node:fs` / `config.ts` / `daemon-protocol.ts`，**不得** import explorer/register-tools/daemon-client（成环）。
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 import type { DoctorFacts } from './doctor.ts';
 import { configWarnings as configWarningsOf, targetProblem as targetProblemOf } from './config.ts';
@@ -68,6 +68,8 @@ export interface DoctorFactProbes {
   readDaemonMeta?: (cfg: any) => any;
   /** 读发行版 `/proc/meminfo`（默认走 UNC，读不到返回 null）。 */
   readMeminfo?: (distro: string) => string | null;
+  /** 探测发行版里的 bubblewrap（默认走 UNC 看常见路径，不执行命令、不启动发行版）。 */
+  readBwrap?: (distro: string) => { present: boolean; searched: string[] } | null;
   targetProblem?: (cfg: any) => string | null;
   configWarnings?: (cfg: any) => string[];
 }
@@ -76,6 +78,30 @@ export interface DoctorFactProbes {
 export function readMeminfoViaUnc(distro: string): string | null {
   try {
     return readFileSync(unc(distro, '/proc/meminfo'), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** bubblewrap 常见安装位置（Debian/Ubuntu 的 apt 包装到 /usr/bin；/bin 是合并 usr 的兼容路径）。 */
+export const BWRAP_COMMON_PATHS = ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'];
+
+/**
+ * 只读探测 bubblewrap：先确认发行版在跑（UNC 能读到 `/proc/meminfo`），再看常见路径是否存在。
+ * 只查文件存在（不执行 `bwrap`、不 spawn wsl.exe）；装在其它路径且 PATH 可见的情况会漏报，
+ * 所以 doctor 把它当 warn 而不是 fail（wsl_exec 'command -v bwrap' 才是权威）。
+ */
+export function readBwrapViaUnc(distro: string): { present: boolean; searched: string[] } | null {
+  try {
+    if (!existsSync(unc(distro, '/proc/meminfo'))) return null; // 发行版没在跑/UNC 不可用 ⇒ 不猜
+    for (const p of BWRAP_COMMON_PATHS) {
+      try {
+        if (existsSync(unc(distro, p))) return { present: true, searched: [...BWRAP_COMMON_PATHS] };
+      } catch {
+        /* 单个路径读失败：继续试其它常见路径（全部失败仍按下方的 present:false 报缺） */
+      }
+    }
+    return { present: false, searched: [...BWRAP_COMMON_PATHS] };
   } catch {
     return null;
   }
@@ -92,6 +118,7 @@ export async function collectDoctorFacts(input: DoctorFactInput, probes: DoctorF
     resolveVersion: probes.resolveVersion ?? (() => null),
     readDaemonMeta: probes.readDaemonMeta ?? ((c) => readDaemonMetaOf(c)),
     readMeminfo: probes.readMeminfo ?? readMeminfoViaUnc,
+    readBwrap: probes.readBwrap ?? readBwrapViaUnc,
     targetProblem: probes.targetProblem ?? ((c) => targetProblemOf(c)),
     configWarnings: probes.configWarnings ?? ((c) => configWarningsOf(c)),
   };
@@ -112,6 +139,7 @@ export async function collectDoctorFacts(input: DoctorFactInput, probes: DoctorF
     daemon: null,
     proxy: null,
     memory: null,
+    bwrap: null,
     configWarnings: [],
   };
 
@@ -181,6 +209,15 @@ export async function collectDoctorFacts(input: DoctorFactInput, probes: DoctorF
       facts.memory = parseMeminfo(p.readMeminfo(targetDistro));
     } catch {
       facts.memory = null;
+    }
+  }
+
+  // bubblewrap：只有启用 execHost 时才需要；只看 UNC 常见路径，读不到/没在跑 → null → skip
+  if (!facts.targetIssue && !facts.targetMissing && targetDistro && cfg?.execHost !== false) {
+    try {
+      facts.bwrap = p.readBwrap(targetDistro);
+    } catch {
+      facts.bwrap = null;
     }
   }
 
