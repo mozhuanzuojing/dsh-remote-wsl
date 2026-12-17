@@ -1,6 +1,6 @@
 # WSL 作为 DSH 官方执行主机（exec-host-wsl）
 
-> 2026-12-17 · v0.14.0（已打 tag，尚未发布到 npm）· 基线 DSH 0.3.0-rc.3
+> 2026-12-17 · v0.14.0（已发布到 npm，tag v0.14.0）· 基线 DSH 0.3.0-rc.3
 >
 > 相关：`src/exec-host-wsl.ts`、`src/exec-host-wsl-relay.ts`、`src/config.ts`、`src/index.ts`、
 > `test/exec-host-wsl*.test.ts`、`README.md`「WSL 执行世界」/「配置」
