@@ -37,6 +37,11 @@ function namesDiscovery(argv: readonly unknown[]): boolean {
   return argv.some((arg) => typeof arg === 'string' && DISCOVERY_FLAGS.includes(arg));
 }
 
+/** argv 是否带 git discovery 的绝对路径参数（需要调用方按 cwd 坐标解析输出）。 */
+export function isGitDiscovery(argv: readonly unknown[]): boolean {
+  return Array.isArray(argv) && namesDiscovery(argv);
+}
+
 /** Windows 盘符路径 → WSL 的 `/mnt/<drive>/...`；非盘符路径返回 undefined。 */
 export function windowsToLinuxMount(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;

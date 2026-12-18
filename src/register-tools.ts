@@ -35,7 +35,8 @@ import { installCommandGate } from './command-policy.ts';
 import { resolveSearchRoot, searchGlob, searchGrep } from './search-tool.ts';
 import { createWslRpc } from './wsl-rpc.ts';
 import { doctorReport } from './doctor.ts';
-import { collectDoctorFacts } from './doctor-facts.ts';
+import { collectDoctorFacts, readBwrapViaUnc } from './doctor-facts.ts';
+import { installBwrap } from './bwrap-provision.ts';
 
 // ── 远端 UI：WSL 跑 `dsh web`，Windows 开应用窗口 ─────────────────────────────
 
@@ -419,9 +420,10 @@ export function registerTools(deps) {
       host: 'independent',
       name: 'wsl_tools',
       description: [
-        'List or install the Rust command-line tools available inside the WSL distribution (ripgrep, fd, ast-grep/sg, sd, bat, tokei, difftastic/difft, dust, procs, xh, hexyl, qsv, typos, taplo, just, delta, rga, hyperfine).',
+        'List or install command-line tools inside the WSL distribution: the Rust tools (ripgrep, fd, ast-grep/sg, sd, bat, tokei, difftastic/difft, dust, procs, xh, hexyl, qsv, typos, taplo, just, delta, rga, hyperfine) and bubblewrap (bwrap, the exec-host sandbox runner).',
         'action="list" reports which ones are already available (PATH or auto-installed under ~/.local/bin) with their paths.',
         'action="install" downloads the requested tool from GitHub Releases into ~/.local/bin without sudo; failures return the reason plus the manual install command.',
+        'action="install" with tool="bwrap" (or "bubblewrap") prepares bubblewrap without sudo on Debian/Ubuntu: it downloads the distro apt package and extracts the binary to ~/.local/bin/bwrap (required for exec-host workspace-write/read-only bash); it does not run apt-get update and returns a manual fallback on failure.',
         'These binaries are usable from wsl_exec or a WSL exec-host bash session.',
       ].join(' '),
       parameters: {
@@ -438,6 +440,10 @@ export function registerTools(deps) {
         if (action === 'install') {
           const id = String(args.tool ?? '').trim();
           if (!id) throw new Error('wsl_tools: action="install" requires tool="<id>"');
+          if (id === 'bwrap' || id === 'bubblewrap') {
+            const res = await installBwrap(config, { signal: exec?.signal });
+            return res.text;
+          }
           const r = await rpc.call('provision', '', { tools: [id], autoInstall: config.searchAutoInstall !== false }, exec?.signal);
           const entry = r?.tools?.[id];
           const notes = Array.isArray(r?.notes) ? r.notes : [];
@@ -452,7 +458,13 @@ export function registerTools(deps) {
           rows.push(`${item.id.padEnd(12)} ${state}`);
         }
         const notes = Array.isArray(r?.notes) ? r.notes : [];
-        return `Rust CLI tools in WSL:\n${rows.join('\n')}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
+        const bwrap = readBwrapViaUnc(config.distro, config.wslHome);
+        const bwrapLine = bwrap === null
+          ? '❔ bubblewrap 未探测（发行版未运行）'
+          : bwrap.present
+            ? '✅ bubblewrap 已安装（exec-host 的受限 bash 可用）'
+            : '❌ bubblewrap 缺失 —— 请调用 wsl_tools({ action: "install", tool: "bwrap" }) 无 sudo 安装';
+        return `WSL CLI tools:\n${rows.join('\n')}\n${bwrapLine}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
       },
     });
     tools.register({

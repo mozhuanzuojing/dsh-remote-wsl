@@ -6,7 +6,7 @@
  * 且会话尚未记录执行主机选择，就用官方 `toolExecHosts.set()` 选本插件的 WSL 主机。
  * 之后的文件/搜索/bash 由官方工具经 exec-host 路由，不再有路径级判断或两套 provider。
  *
- * 失败只写 stderr、不抛：自动选主机是便利，不是会话成立的前提；手动选主机仍可用。
+ * 失败写 startup.log（桌面 GUI 可见）、不抛：自动选主机是便利，不是会话成立的前提；手动选主机仍可用。
  *
  * @module dsh-remote-wsl/host-route
  */
@@ -14,6 +14,7 @@ import { normalizeConfig } from './config.ts';
 import { parseUnc } from './wsl-rpc.ts';
 import { execHostRegistrationOf } from './exec-host-wsl.ts';
 import { isLegacyWslPreset } from './preset-alias.ts';
+import { logStartup } from './startup-log.ts';
 
 export const name = 'dsh-remote-wsl-host-route';
 export const inject = [];
@@ -74,6 +75,7 @@ export function apply(ctx, rawConfig = {}) {
 
   ctx.inject(['toolExecHosts', 'agents'], (child) => {
     const get = (key) => (typeof child?.get === 'function' ? child.get(key) : undefined);
+    const log = (message) => logStartup(`remote-wsl: ${message}`);
     child.on('agent/created', async (payload) => {
       try {
         const agent = payload?.agent;
@@ -83,20 +85,81 @@ export function apply(ctx, rawConfig = {}) {
         if (!session) return;
         const header = session.header;
         if (!header) return;
+        // 已选过主机：尊重现状（子会话也一样）。
+        if (typeof service.selectionOf === 'function' && service.selectionOf(session) !== undefined) return;
+
+        const agentsService = get('agents');
+        // 子 Agent / workflow 子会话：官方创建时 source 仍是 startup，但官方 tool-exec-host 不会继承父会话的主机选择。
+        // 这里显式读取父会话的 toolExecHosts 选择，用同一 host/cwd 设置子会话；这覆盖父会话手工选 WSL、
+        // 而 header.cwd 仍是 Windows 本地路径的情况。父会话未选主机或选了别的 host 时不接管，继续走下面的 UNC 自动选主机。
+        let inherited;
+        let parentChoseOtherHost = false;
+        if (
+          String(header.origin ?? '') === 'subagent' &&
+          typeof header.parentSession === 'string' &&
+          header.parentSession.length > 0 &&
+          typeof service.selectionOf === 'function'
+        ) {
+          try {
+            let parentSession =
+              typeof agentsService?.get === 'function' ? agentsService.get(header.parentSession)?.session : undefined;
+            if (!parentSession && typeof get('sessions')?.get === 'function') parentSession = get('sessions').get(header.parentSession);
+            let parentSelection = parentSession ? service.selectionOf(parentSession) : undefined;
+            if (!parentSelection) {
+              // 父会话不在活表（例如重启后恢复的 workflow/subagent）：从持久化 header 的投影缓存
+              // 读取 workingDirectoryHost；没有缓存/没有选择时保持现状，不猜。
+              try {
+                const persistence = get('sessionPersistence');
+                const projections = get('sessionProjections');
+                if (persistence && typeof persistence.stat === 'function' && projections && typeof projections.getProjectionsFromCache === 'function') {
+                  const stored = await persistence.stat(header.parentSession);
+                  const cache = stored?.header ? projections.getProjectionsFromCache(stored.header, ['workingDirectoryHost', 'workingDirectory']) : undefined;
+                  const hostState = cache?.values?.workingDirectoryHost;
+                  if (hostState && typeof hostState.id === 'string' && typeof hostState.cwd === 'string') {
+                    parentSelection = { host: hostState.id, cwd: hostState.cwd };
+                  }
+                }
+              } catch (e) {
+                log(`子会话读取持久化父会话主机选择失败：${e?.message ?? String(e)}`);
+              }
+            }
+            if (parentSelection) {
+              if (parentSelection.host === registration.handle) inherited = parentSelection;
+              else parentChoseOtherHost = true;
+            }
+          } catch (e) {
+            log(`子会话读取父会话主机选择失败（继续尝试 UNC 自动选主机）：${e?.message ?? String(e)}`);
+          }
+        }
+        if (inherited) {
+          try {
+            const committed = await service.set(session, { host: inherited.host, cwd: inherited.cwd });
+            log(
+              `子会话继承父会话执行主机 ⇒ 会话 ${String(agent.id)} 使用 ` +
+                `${committed?.host ?? inherited.host}，目录 ${committed?.cwd ?? inherited.cwd}`,
+            );
+            return;
+          } catch (e) {
+            log(`子会话继承父会话执行主机失败，回退 UNC 自动选主机：${e?.message ?? String(e)}`);
+            // 继承提交失败：继续走下面的 UNC 自动选主机，不在半路静默停止。
+          }
+        }
+        // 父会话明确选了别的执行主机：子会话不能又被 UNC 规则自动抢到 WSL 主机。
+        if (parentChoseOtherHost) return;
+
         const source = String(payload?.source ?? '');
         const preset = header.agentPreset == null ? null : String(header.agentPreset);
         const legacy = isLegacyWslPreset(preset);
         let blank = false;
         try {
-          const boundary = get('agents')?.turnBoundaryOf?.(session);
+          const boundary = agentsService?.turnBoundaryOf?.(session);
           blank = boundary != null && boundary.openTurnStartSeq === null && boundary.lastTurn === 0;
         } catch {
           blank = false;
         }
         if (source !== 'startup' && !legacy && !blank) return;
 
-        // 便宜的短路：不是本发行版 UNC、已选过主机/预设 ⇒ 不去问主机列表。
-        if (typeof service.selectionOf === 'function' && service.selectionOf(session) !== undefined) return;
+        // 便宜的短路：不是本发行版 UNC ⇒ 不去问主机列表。
         const unc = parseUnc(String(header.cwd ?? ''));
         if (unc === null || unc.distro.toLowerCase() !== String(config.distro).toLowerCase()) return;
 
@@ -121,17 +184,17 @@ export function apply(ctx, rawConfig = {}) {
         });
         if (!decision.route) {
           if (registeredHosts.length === 0 || !registeredHosts.includes(registration.handle)) {
-            process.stderr.write(`remote-wsl: 主机自动路由跳过（${decision.reason}）\n`);
+            log(`主机自动路由跳过（${decision.reason}）`);
           }
           return;
         }
         const committed = await service.set(session, { host: decision.handle, cwd: decision.cwd });
-        process.stderr.write(
-          `remote-wsl: 主机自动路由 ⇒ 会话 ${String(agent.id)}（cwd=${String(header.cwd)}）使用执行主机 ` +
-            `${committed?.host ?? decision.handle}，目录 ${committed?.cwd ?? decision.cwd}\n`,
+        log(
+          `主机自动路由 ⇒ 会话 ${String(agent.id)}（cwd=${String(header.cwd)}）使用执行主机 ` +
+            `${committed?.host ?? decision.handle}，目录 ${committed?.cwd ?? decision.cwd}`,
         );
       } catch (e) {
-        process.stderr.write(`remote-wsl: 主机自动路由失败（不影响会话，可手动选主机）：${e?.message ?? String(e)}\n`);
+        log(`主机自动路由失败（不影响会话，可手动选主机）：${e?.message ?? String(e)}`);
       }
     });
   });

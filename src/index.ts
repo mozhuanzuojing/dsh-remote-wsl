@@ -32,6 +32,8 @@ import { apply as applyPresetAliases } from './preset-alias.ts';
 import { installSubprocessBridgeFromContext } from './subprocess-bridge.ts';
 import { installExecHostWsl } from './exec-host-wsl.ts';
 import { applyOfficialBash } from './official-bash.ts';
+import { installClientHostAware } from './client-host-aware.ts';
+import { installTerminalHostAware } from './terminal-host-aware.ts';
 
 import { normalizeConfig, configDetection } from './config.ts';
 /** Stable Loader identity. */
@@ -303,6 +305,11 @@ export function apply(ctx, rawConfig = {}) {
   // Windows 的官方 standard preset 只有 pwsh（不支持 exec-host）。复用官方 dsh-tool-bash 挂到根工具层：
   // WSL 主机会话真正有官方 bash（沙箱/bwrap 由官方实现）；本机 Windows 由 guard 明确拒绝。
   applyOfficialBash(ctx, config);
+  // 客户端 UI：官方 workspaceFiles（文件树/预览/搜索/刷新）与会话已选 WSL 主机对齐；走官方
+  // ExecHostFiles（与模型文件工具同一 exec-host 文件面），不改 DSH 客户端 bundle。
+  installClientHostAware(ctx, config);
+  // 官方右侧栏 Terminal 的 cwd/shell 列表/标题也跟随 WSL 主机；实际进程路由见 subprocess-bridge。
+  installTerminalHostAware(ctx, config);
   // 插件卸载时回收常驻进程（idle 定时器之外的第二道保险）。
   // ⚠️ disposer 必须**可等待**：早前写成 `void rt.close()`（不 await），宿主/测试一退出就把清理
   // 截断，WSL 侧会留下 .sh/.pid（2026-10-10 实测）。

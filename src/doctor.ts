@@ -150,7 +150,8 @@ export function doctorReport(facts: DoctorFacts = {}): DoctorReport {
       title: 'exec-host 沙箱（bubblewrap）',
       detail: `未在常见路径找到 bubblewrap（查过：${searched}）—— 选中 WSL 执行主机执行受 workspace-write/read-only 约束的 bash 会报 SANDBOX_UNAVAILABLE；文件读写、edit、patch 与围栏不受影响`,
       remedy: [
-        '在 WSL 里安装：sudo apt-get update && sudo apt-get install -y bubblewrap',
+        '首选用无 sudo 的一键准备：wsl_tools({ action: "install", tool: "bwrap" })（Debian/Ubuntu：下载发行版 bubblewrap 包，解包二进制到 ~/.local/bin/bwrap；不执行 apt-get update）',
+        '或在 WSL 里安装（需要 sudo）：sudo apt-get update && sudo apt-get install -y bubblewrap',
         '无法 sudo（Debian 13 实测可行）：apt-get download bubblewrap → dpkg-deb -x bubblewrap_*.deb /tmp/bw → install -D -m755 /tmp/bw/usr/bin/bwrap ~/.local/bin/bwrap（需 unprivileged userns 可用）',
         '验证：系统安装用 wsl_exec command="command -v bwrap"；用户目录安装用 wsl_exec command="~/.local/bin/bwrap --version"（exec-host 启动 PATH 已前置 ~/.local/bin，但普通 wsl_exec 非登录 shell 不一定有）',
         '若已装在其它路径且 PATH 可见，可忽略本项（wsl_doctor 只做常见路径的只读探测，不启动发行版）',
