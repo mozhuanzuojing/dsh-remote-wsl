@@ -66,16 +66,16 @@ export function decideHostRoute(facts) {
  * @param ctx - cordis 上下文（需 `inject` / `on` / `get`）
  * @param rawConfig - 插件 config（`autoHost: false` 可关）
  */
-export function apply(ctx, rawConfig = {}) {
+export function apply(ctx, rawConfig = {}, options = {}) {
   const config = normalizeConfig(rawConfig);
   if (config.autoHost === false) return;
   const registration = execHostRegistrationOf(config);
   if (!registration) return;
   if (typeof ctx?.inject !== 'function') return;
+  const log = typeof options?.log === 'function' ? options.log : (message) => logStartup(`remote-wsl: ${message}`);
 
   ctx.inject(['toolExecHosts', 'agents'], (child) => {
     const get = (key) => (typeof child?.get === 'function' ? child.get(key) : undefined);
-    const log = (message) => logStartup(`remote-wsl: ${message}`);
     child.on('agent/created', async (payload) => {
       try {
         const agent = payload?.agent;

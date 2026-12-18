@@ -9,17 +9,26 @@
  *
  * ## 做法
  * 在插件根 apply 里拿到宿主唯一的 `subprocess` 实例，包一层 `spawnTerminal`：
- *   - `spec.cwd` 是 `\\wsl.localhost\…` / `\\wsl$\…`（WSL 会话的工作区）⇒ 换成
- *     `wsl.exe [-d <cwd 里的发行版>] [--cd <cwd 的 Linux 路径>] --exec bash -l`，
- *     宿主 cwd 改到 Windows 有效目录（Linux 侧由 --cd 决定）；
- *   - 其它 cwd 原样调用宿主实现。
- * 这样不改 controller、不依赖 isolate 作用域，也不影响 Windows 会话。
+ *   - `terminal-host-aware.ts` 的 `userLaunch` / 全权限 `agentLaunch` 在 env 上放一个
+ *     进程内 Symbol 上下文（cwd / shellPath）；`spawnTerminal` 见到它就改写成
+ *     `wsl.exe -d <distro> --cd <hostCwd> --exec <bash|sh> -l`，宿主 cwd 改到 Windows
+ *     有效目录（Linux 侧由 `--cd` 决定），并删掉 Symbol 键（不传给子进程）；
+ *   - 旧调用方没有上下文、cwd 是 UNC 且没有 Agent 终端标记（`DSH_SHELL` /
+ *     `DSH_PTY_SESSION_ID`）时仍按 UNC cwd 兜底改写成 WSL bash；
+ *   - 官方 Agent 终端带沙箱 argv，绝不被按 `DSH_SESSION_ID` 改写；会话选了 WSL 主机
+ *     但调用方没有我们上下文的，也原样交还宿主实现（`hostForSession` 只做查询，不改写）。
+ *
+ * `spawn` 上的 git 路由：
+ *   - cwd 是 `\\wsl.localhost\…` 的 git ⇒ `wsl.exe --cd <linuxCwd> --exec git …`；
+ *   - `/mnt/<drive>` 工作区 ⇒ 宿主 git.exe 以 Windows cwd 原生跑；
+ *   - `gitHostForPath(cwd)` 命中（live WSL 主机会话，可见 cwd 仍是本地 Windows 路径）⇒
+ *     整条 git 命令链进 WSL 主机；`--show-toplevel` 输出映射回 visibleRoot，
+ *     `--absolute-git-dir` / `--git-path` 输出映射回 `\\wsl.localhost\<distro>\…` 的
+ *     UNC 路径，让官方 workspaceChanges 的主机侧 `copyFile(index)` 能读到真实仓库。
  *
  * ## 诚实边界
- * - 只按 **cwd** 判定 WSL 会话；WSL preset + Windows 盘符 cwd 的会话仍会走 Windows shell。
- * - `--cd` 只对 UNC 路径可用；没有 UNC 时 bash 从宿主 cwd 映射的 `/mnt/...` 开始。
- * - controller 的 shell 发现仍走宿主 `terminalEnvironment`，所以终端标签可能显示
- *   `cmd.exe`/`PowerShell`，内容却是发行版 bash（外观与事实不一致）。
+ * - 终端路由只认真实 `userLaunch`/`agentLaunch` 上下文或旧 UNC 兜底；其它调用方的原始
+ *   argv 不被猜测改写。
  * - 这是对宿主服务实例的运行时包装；宿主若冻结该实例或更换 API，bridge 会明确失败
  *   （启动日志），不会静默假装。
  *
@@ -31,11 +40,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { parseWslUncPath } from './unc-path.ts';
-import { gitSpawnRewrite, translateGitEnv, nativeGitRewrite, isGitDiscovery, isGitProgram } from './git-route.ts';
+import { gitSpawnRewrite, translateGitEnv, translateGitEnvValue, nativeGitRewrite, isGitDiscovery, isGitProgram } from './git-route.ts';
 import { execHostRegistrationOf } from './exec-host-wsl.ts';
 import { diag } from './diag.ts';
 import { WSL_TERMINAL_CONTEXT } from './terminal-context.ts';
-import { mapVisiblePathToHost, visiblePathFromHost } from './client-host-aware.ts';
+import { mapVisiblePathToHost, visiblePathFromHost, relativeUnderVisible } from './client-host-aware.ts';
+import { logStartup } from './startup-log.ts';
 
 /** Windows 侧合法 cwd（终端进程在这里启动，Linux 目录由 wsl.exe 决定）。 */
 const WINDOWS_CWD = process.env.SystemRoot ?? 'C:\\Windows';
@@ -52,19 +62,46 @@ export function isVisiblePathUnder(root, cwd) {
   return r.length > 0 && (c === r || c.startsWith(`${r}/`));
 }
 
-function mapDiscoveryOutput(text, mapping) {
+const DISCOVERY_OUTPUT_FLAGS = new Set(['--show-toplevel', '--absolute-git-dir', '--git-path']);
+
+function discoveryOutputKinds(argv) {
+  const kinds = [];
+  for (const arg of Array.isArray(argv) ? argv.slice(1) : []) {
+    if (typeof arg === 'string' && DISCOVERY_OUTPUT_FLAGS.has(arg)) kinds.push(arg);
+  }
+  return kinds;
+}
+
+/** WSL 绝对路径 → 宿主可读的 UNC（给官方 recorder 在 Windows 侧读 gitDir/index 等用）。 */
+function hostUncOf(linuxPath, distro) {
+  const d = String(distro ?? '').trim();
+  if (!d) return linuxPath;
+  const tail = String(linuxPath).replace(/\//g, '\\');
+  return `\\\\wsl.localhost\\${d}${tail}`;
+}
+
+/**
+ * 把 discovery 的 Linux 绝对路径输出改写：`--show-toplevel` 回到 visible 坐标（决定 changedFile
+ * 的显示与相对路径），`--absolute-git-dir` / `--git-path` 回 UNC 宿主可读坐标（官方 recorder
+ * 用 host node:fs 读 `join(gitDir, "index")`）。其他输出原样。
+ */
+function mapDiscoveryOutput(text, mapping, kinds = []) {
   if (typeof text !== 'string' || text.length === 0) return text;
+  let i = 0;
   return text.split('\n').map((line) => {
     const hasCr = line.endsWith('\r');
     const raw = hasCr ? line.slice(0, -1) : line;
     if (!raw.startsWith('/')) return line;
-    const mapped = visiblePathFromHost(raw, mapping);
+    const kind = kinds[i++] ?? '--show-toplevel';
+    const mapped = kind === '--show-toplevel'
+      ? visiblePathFromHost(raw, mapping)
+      : hostUncOf(raw, mapping.distro);
     return hasCr ? `${mapped}\r` : mapped;
   }).join('\n');
 }
 
-/** 把 discovery 的 WSL 绝对路径输出改写回 visible 坐标；其他输出原样。 */
-function wrapDiscoveryHandle(handle, mapping) {
+/** 把 discovery 的 WSL 绝对路径输出改写回可见/UNC 坐标；其他输出原样。 */
+function wrapDiscoveryHandle(handle, mapping, argv) {
   const collected = handle?.collected;
   const stdout = collected?.stdout;
   if (!stdout || typeof stdout.readFrom !== 'function') return handle;
@@ -72,7 +109,7 @@ function wrapDiscoveryHandle(handle, mapping) {
     ...stdout,
     readFrom(offset, ...rest) {
       const r = stdout.readFrom(offset, ...rest);
-      return r && typeof r.text === 'string' ? { ...r, text: mapDiscoveryOutput(r.text, mapping) } : r;
+      return r && typeof r.text === 'string' ? { ...r, text: mapDiscoveryOutput(r.text, mapping, discoveryOutputKinds(argv)) } : r;
     },
   };
   return new Proxy(handle, {
@@ -81,6 +118,39 @@ function wrapDiscoveryHandle(handle, mapping) {
       return Reflect.get(target, prop, receiver);
     },
   });
+}
+
+/** 会话主机 git 的 GIT_* 值翻译：visibleRoot 下的 Windows 路径回 hostRoot，UNC→Linux，盘符→/mnt。 */
+function translateSessionGitValue(value, mapping) {
+  if (typeof value !== 'string' || value.length === 0) return value;
+  if (value.includes(';')) {
+    let changed = false;
+    const mapped = value.split(';').map((part) => {
+      const t = translateSessionGitValue(part, mapping);
+      if (t !== part) changed = true;
+      return t;
+    });
+    return changed ? mapped.join(':') : value;
+  }
+  const rel = relativeUnderVisible(mapping.visibleRoot, value);
+  if (rel !== undefined) return mapVisiblePathToHost(value, mapping);
+  const unc = parseWslUncPath(value);
+  if (unc && String(unc.distro).toLowerCase() === String(mapping.distro ?? '').toLowerCase()) return unc.linuxPath;
+  return translateGitEnvValue(value);
+}
+
+function translateSessionGitEnv(env, mapping) {
+  const out = {};
+  const wslenv = [];
+  for (const [name, value] of Object.entries(env ?? {})) {
+    if (name.startsWith('GIT_')) {
+      out[name] = translateSessionGitValue(value, mapping);
+      wslenv.push(name);
+    } else {
+      out[name] = value;
+    }
+  }
+  return { env: out, wslenv };
 }
 
 /** 宿主是否有可用的 Windows git（native git 路由前置；缺则回落 WSL git，避免 spawn ENOENT 回归）。 */
@@ -145,6 +215,7 @@ export function installSubprocessBridge(host, cfg = {}, options = {}) {
   }
   const original = host.spawnTerminal;
   const distro = typeof cfg.distro === 'string' ? cfg.distro.trim() : '';
+  const log = typeof options?.log === 'function' ? options.log : (message) => logStartup(message);
   const wrapped = function spawnTerminalFromWsl(spec = {}) {
     const rawEnv = spec.env ?? {};
     const terminalContext = rawEnv[WSL_TERMINAL_CONTEXT];
@@ -157,7 +228,8 @@ export function installSubprocessBridge(host, cfg = {}, options = {}) {
       if (isAgentTerminalEnv(rawEnv)) return original.call(host, spec);
       try {
         selected = typeof options?.hostForSession === 'function' ? options.hostForSession(rawEnv.DSH_SESSION_ID) : undefined;
-      } catch {
+      } catch (e) {
+        log(`remote-wsl: 终端主机查询失败（session=${String(rawEnv.DSH_SESSION_ID ?? '')}）：${e?.message ?? String(e)}`);
         selected = undefined;
       }
       // 会话明确选了本插件 WSL 主机，但调用方不是我们的 user/agent launch（没有上下文）：
@@ -237,7 +309,8 @@ export function installSubprocessBridge(host, cfg = {}, options = {}) {
       let localHost;
       try {
         localHost = isGitProgram(spec.argv?.[0]) && typeof options?.gitHostForPath === 'function' ? options.gitHostForPath(spec.cwd) : undefined;
-      } catch {
+      } catch (e) {
+        log(`remote-wsl: git 主机查询失败（cwd=${String(spec.cwd)}）：${e?.message ?? String(e)}`);
         localHost = undefined;
       }
       if (localHost && typeof localHost.visibleRoot === 'string' && typeof localHost.hostRoot === 'string') {
@@ -252,12 +325,12 @@ export function installSubprocessBridge(host, cfg = {}, options = {}) {
             '--cd', linuxCwd,
             '--exec', ...gitArgv,
           ];
-          const { env, wslenv } = translateGitEnv(spec.env);
+          const { env, wslenv } = translateSessionGitEnv(spec.env, mapping);
           const baseWslenv = typeof spec.env?.WSLENV === 'string' ? spec.env.WSLENV.split(':').filter(Boolean) : [];
           const env2 = { ...env, WSLENV: [...baseWslenv, ...wslenv].join(':') };
           diag('git-route', `session-host git ${gitArgv.join(' ')} visible=${String(spec.cwd)} host=${linuxCwd}`);
           const handle = originalSpawn.call(host, { ...spec, argv: wslArgv, cwd: WINDOWS_CWD, env: env2 });
-          return isGitDiscovery(spec.argv) ? wrapDiscoveryHandle(handle, mapping) : handle;
+          return isGitDiscovery(spec.argv) ? wrapDiscoveryHandle(handle, mapping, spec.argv) : handle;
         }
       }
       return originalSpawn.call(host, spec);
@@ -314,7 +387,8 @@ export function installSubprocessBridgeFromContext(ctx, rawConfig = {}) {
           try {
             visible = workingDirectory.get?.(session) ?? session.header?.cwd;
             selectedHost = workingDirectory.host?.(session);
-          } catch {
+          } catch (e) {
+            logStartup(`remote-wsl: git 主机查询跳过会话 ${String(session.id ?? session.header?.id ?? '')}：${e?.message ?? String(e)}`);
             continue;
           }
           if (!visible) continue;
@@ -335,7 +409,8 @@ export function installSubprocessBridgeFromContext(ctx, rawConfig = {}) {
         // 同一可见 cwd 若还被本地会话使用，不把它的 git 偷走；不同 WSL 主机映射冲突也不猜。
         if (localCovers || found.size !== 1) return undefined;
         return [...found.values()][0];
-      } catch {
+      } catch (e) {
+        logStartup(`remote-wsl: git 主机查询失败（cwd=${String(cwd)}）：${e?.message ?? String(e)}`);
         return undefined;
       }
     };

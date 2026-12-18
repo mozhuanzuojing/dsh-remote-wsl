@@ -15,6 +15,7 @@ import {
   mapVisiblePathToHost,
   relativeUnderVisible,
   remoteWorkspaceChanges,
+  resolveRemoteWorkspace,
   visiblePathFromHost,
   wrapWorkspaceFilesService,
 } from '../src/client-host-aware.ts';
@@ -324,4 +325,76 @@ test('findOfficialFsHostModule：逐个锚点解析，失败返回 null', () => 
 test('findOfficialCordisModule：逐个锚点解析，失败返回 null', () => {
   assert.equal(findOfficialCordisModule({ anchors: ['x'], resolveModule: () => 'X:/cordis.js' }), 'X:/cordis.js');
   assert.equal(findOfficialCordisModule({ anchors: ['x'], resolveModule: () => { throw new Error('no'); } }), null);
+});
+
+test('resolveRemoteWorkspace：live session 用 workingDirectory.host/get', async () => {
+  const session = { id: 'live-1' };
+  const target = await resolveRemoteWorkspace({
+    scope: { sessionId: 'live-1', workspaceRoot: '\\\\wsl.localhost\\Debian\\home\\g\\project' },
+    sessions: { get: (id) => (id === 'live-1' ? session : undefined) },
+    workingDirectory: {
+      host: (s) => (s === session ? { id: 'wsl-Debian', cwd: '/home/g/project' } : undefined),
+      get: () => '\\\\wsl.localhost\\Debian\\home\\g\\project',
+    },
+    handle: 'wsl-Debian',
+    distro: 'Debian',
+  });
+  assert.deepEqual(target, { visibleRoot: '\\\\wsl.localhost\\Debian\\home\\g\\project', hostRoot: '/home/g/project', distro: 'Debian' });
+});
+
+test('resolveRemoteWorkspace：非本插件 host / 无 host 返回 undefined', async () => {
+  const session = {};
+  assert.equal(await resolveRemoteWorkspace({
+    scope: { sessionId: 's', workspaceRoot: 'D:\\work' },
+    sessions: { get: () => session },
+    workingDirectory: { host: () => ({ id: 'ssh-other', cwd: '/srv' }), get: () => 'D:\\work' },
+    handle: 'wsl-Debian', distro: 'Debian',
+  }), undefined);
+  assert.equal(await resolveRemoteWorkspace({
+    scope: { sessionId: 's', workspaceRoot: 'D:\\work' },
+    sessions: { get: () => session },
+    workingDirectory: { host: () => undefined, get: () => 'D:\\work' },
+    handle: 'wsl-Debian', distro: 'Debian',
+  }), undefined);
+});
+
+test('resolveRemoteWorkspace：冷会话（不在 sessions 活表）从持久化 header + 投影缓存读主机', async () => {
+  const calls = [];
+  const target = await resolveRemoteWorkspace({
+    scope: { sessionId: 'cold-1', workspaceRoot: '\\\\wsl.localhost\\Debian\\home\\g\\project' },
+    sessions: { get: () => undefined },
+    workingDirectory: { host: () => { throw new Error('should not use live session'); }, get: () => undefined },
+    sessionPersistence: {
+      async stat(id, opts) {
+        calls.push({ id, opts });
+        return { header: { id, cwd: '\\\\wsl.localhost\\Debian\\home\\g\\project' } };
+      },
+    },
+    sessionProjections: {
+      getProjectionsFromCache(header, keys) {
+        assert.deepEqual(keys, ['workingDirectoryHost', 'workingDirectory']);
+        return { values: { workingDirectoryHost: { id: 'wsl-Debian', cwd: '/home/g/restored' }, workingDirectory: '\\\\wsl.localhost\\Debian\\home\\g\\project' } };
+      },
+    },
+    handle: 'wsl-Debian', distro: 'Debian',
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, 'cold-1');
+  assert.deepEqual(target, {
+    visibleRoot: '\\\\wsl.localhost\\Debian\\home\\g\\project',
+    hostRoot: '/home/g/restored',
+    distro: 'Debian',
+  });
+});
+
+test('resolveRemoteWorkspace：冷会话没有缓存主机投影时不接管（返回 undefined）', async () => {
+  const target = await resolveRemoteWorkspace({
+    scope: { sessionId: 'cold-2', workspaceRoot: 'D:\\work' },
+    sessions: { get: () => undefined },
+    workingDirectory: {},
+    sessionPersistence: { async stat() { return { header: { id: 'cold-2', cwd: 'D:\\work' } }; } },
+    sessionProjections: { getProjectionsFromCache: () => ({ values: {} }) },
+    handle: 'wsl-Debian', distro: 'Debian',
+  });
+  assert.equal(target, undefined);
 });

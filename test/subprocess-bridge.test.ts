@@ -4,7 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installSubprocessBridge, isWslUncCwd, isAgentTerminalEnv, isVisiblePathUnder } from '../src/subprocess-bridge.ts';
+import { installSubprocessBridge, installSubprocessBridgeFromContext, isWslUncCwd, isAgentTerminalEnv, isVisiblePathUnder } from '../src/subprocess-bridge.ts';
 import { WSL_TERMINAL_CONTEXT } from '../src/terminal-context.ts';
 
 function fakeHost() {
@@ -124,17 +124,25 @@ test('git session-host 路由：本地 visible cwd 的 git discovery 进 WSL，L
   const h = host.spawn({
     argv: ['git', 'rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-path', 'objects'],
     cwd: 'D:\\work',
-    env: { GIT_OBJECT_DIRECTORY: 'C:\\temp\\objects', GIT_CONFIG_COUNT: '0' },
+    env: {
+      GIT_OBJECT_DIRECTORY: 'C:\\temp\\objects',
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: 'D:\\work\\.git\\objects',
+      GIT_CONFIG_COUNT: '0',
+    },
   });
   const spec = calls[0];
   assert.ok(spec.argv[0].endsWith('wsl.exe'));
   assert.deepEqual(spec.argv.slice(1), ['-d', 'Debian', '--cd', '/home/g/project', '--exec', 'git', 'rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-path', 'objects']);
   assert.equal(spec.cwd, 'C:\\Windows');
   assert.equal(spec.env.GIT_OBJECT_DIRECTORY, '/mnt/c/temp/objects');
+  assert.equal(spec.env.GIT_ALTERNATE_OBJECT_DIRECTORIES, '/home/g/project/.git/objects');
   assert.match(spec.env.WSLENV, /GIT_OBJECT_DIRECTORY/);
   handle.collected.stdout.text = '/home/g/project\n/home/g/project/.git\n/home/g/project/.git/objects\n';
   await h.done;
-  assert.equal(h.collected.stdout.readFrom(0).text, 'D:\\work\nD:\\work\\.git\nD:\\work\\.git\\objects\n');
+  assert.equal(
+    h.collected.stdout.readFrom(0).text,
+    'D:\\work\n\\\\wsl.localhost\\Debian\\home\\g\\project\\.git\n\\\\wsl.localhost\\Debian\\home\\g\\project\\.git\\objects\n',
+  );
 });
 
 test('git session-host 路由：子目录 cwd 映射到 host 相对路径；未命中保持原 spawn', async () => {
@@ -159,4 +167,56 @@ test('installSubprocessBridge：disposer 恢复原方法', async () => {
   assert.equal(host.spawnTerminal, original);
   await host.spawnTerminal({ argv: ['cmd.exe'], cwd: '\\\\wsl.localhost\\Ubuntu\\x' });
   assert.deepEqual(calls[0].argv, ['cmd.exe'], '恢复后不再改写');
+});
+
+test('installSubprocessBridge：hostForSession / gitHostForPath 抛错时写日志并保持宿主实现', async () => {
+  const logs = [];
+  const term = fakeHost();
+  installSubprocessBridge(term.host, { distro: 'Debian' }, {
+    log: (m) => logs.push(m),
+    hostForSession: () => { throw new Error('registry down'); },
+    gitHostForPath: () => { throw new Error('agents scan failed'); },
+  });
+  await term.host.spawnTerminal({ argv: ['powershell.exe'], cwd: 'D:\\project', env: { DSH_SESSION_ID: 's2' } });
+  assert.deepEqual(term.calls[0].argv, ['powershell.exe']);
+  assert.equal(term.calls[0].cwd, 'D:\\project');
+  assert.equal(logs.some((l) => /终端主机查询失败.*s2.*registry down/.test(l)), true);
+
+  const git = fakeSpawnHost();
+  installSubprocessBridge(git.host, { distro: 'Debian' }, {
+    log: (m) => logs.push(m),
+    gitHostForPath: () => { throw new Error('agents scan failed'); },
+  });
+  git.host.spawn({ argv: ['git', 'status', '--porcelain'], cwd: 'D:\\project', env: {} });
+  assert.deepEqual(git.calls[0].argv, ['git', 'status', '--porcelain']);
+  assert.equal(git.calls[0].cwd, 'D:\\project');
+  assert.equal(logs.some((l) => /git 主机查询失败.*D:\\project.*agents scan failed/.test(l)), true);
+});
+
+test('installSubprocessBridgeFromContext：按 live WSL 会话扫描得到 gitHostForPath；本地会话共用 cwd 时保守不改写', () => {
+  const sWsl = { id: 's-wsl', header: { cwd: 'D:\\work' } };
+  const sLocal = { id: 's-local', header: { cwd: 'D:\\work' } };
+  const wd = {
+    get: (s) => (s === sWsl || s === sLocal ? 'D:\\work' : undefined),
+    host: (s) => (s === sWsl ? { id: 'wsl-Debian', cwd: '/home/g/project' } : undefined),
+  };
+  let agents = [{ id: 's-wsl', session: sWsl }];
+  const { host, calls } = fakeSpawnHost();
+  const ctx = {
+    inject(keys, cb) {
+      cb({
+        get: (k) => (k === 'subprocess' ? host : k === 'agents' ? { list: () => agents } : k === 'workingDirectory' ? wd : undefined),
+        effect: () => {},
+      });
+    },
+  };
+  installSubprocessBridgeFromContext(ctx, { distro: 'Debian', wslHome: '/home/g', cwd: '/home/g' });
+  host.spawn({ argv: ['git', 'status'], cwd: 'D:\\work\\src', env: { GIT_ALTERNATE_OBJECT_DIRECTORIES: 'D:\\work\\.git\\objects' } });
+  assert.deepEqual(calls[0].argv.slice(1), ['-d', 'Debian', '--cd', '/home/g/project/src', '--exec', 'git', 'status']);
+  assert.equal(calls[0].env.GIT_ALTERNATE_OBJECT_DIRECTORIES, '/home/g/project/.git/objects');
+
+  agents = [{ id: 's-wsl', session: sWsl }, { id: 's-local', session: sLocal }];
+  host.spawn({ argv: ['git', 'status'], cwd: 'D:\\work', env: {} });
+  assert.deepEqual(calls[1].argv, ['git', 'status']);
+  assert.equal(calls[1].cwd, 'D:\\work');
 });

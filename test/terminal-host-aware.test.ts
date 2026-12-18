@@ -96,3 +96,22 @@ test('wrapTerminalController：WSL 会话的 Agent 终端仅在全权限模式�
   const local = await service.agentLaunch(agentLocal, 'a3', { title: 'local', cols: 80, rows: 24, policy: { mode: 'workspace-write' } });
   assert.equal(local.argv[0], 'C:\\Windows\\pwsh.exe');
 });
+
+test('wrapTerminalController：restore 恢复原方法；hostOfAgent 抛错时记录并继续宿主实现', async () => {
+  const service = fakeController();
+  const original = service.environment;
+  const originalShells = service.shells;
+  const originalLaunch = service.userLaunch;
+  const logs = [];
+  const restore = wrapTerminalController(service, () => { throw new Error('projection failed'); }, { log: (m) => logs.push(m) });
+  assert.notEqual(service.environment, original);
+  const env = await service.environment(agentWsl);
+  assert.equal(env.cwd, 'D:\\work');
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /读取会话主机选择失败.*projection failed/);
+  restore();
+  assert.equal(service.environment, original);
+  assert.equal(service.shells, originalShells);
+  assert.equal(service.userLaunch, originalLaunch);
+  assert.equal((await service.environment(agentWsl)).cwd, 'D:\\work');
+});

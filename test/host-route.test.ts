@@ -89,7 +89,7 @@ test('apply：DSH 默认 agentPreset=standard 的启动会话也选 WSL 主机�
     set: async (session, target) => { calls.push({ session, target }); return { host: target.host, cwd: target.cwd }; },
   };
   const { ctx, handlers, cfg } = fakeCtx(service);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   const session = { header: { cwd: BASE.cwd, agentPreset: 'standard' } };
   await handlers[0].fn({ source: 'startup', agent: { id: 's1', session } });
   assert.equal(calls.length, 1);
@@ -103,7 +103,7 @@ test('apply：重启恢复的空白 UNC 会话（无 turn）也选 WSL 主机', 
   };
   const agents = { turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 0 }) };
   const { ctx, handlers, cfg } = fakeCtx(service, agents);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   const session = { header: { cwd: BASE.cwd, agentPreset: 'standard' } };
   await handlers[0].fn({ source: 'resume', agent: { id: 's1', session } });
   assert.equal(calls.length, 1);
@@ -114,7 +114,7 @@ test('apply：有 turn 的普通 UNC 会话恢复时不覆盖（可能已显式�
   const service = { hosts: () => [{ handle: 'wsl-Debian', local: false }], selectionOf: () => undefined, set: async () => { sets += 1; } };
   const agents = { turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 3 }) };
   const { ctx, handlers, cfg } = fakeCtx(service, agents);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   const session = { header: { cwd: BASE.cwd, agentPreset: 'standard' } };
   await handlers[0].fn({ source: 'resume', agent: { id: 's1', session } });
   assert.equal(sets, 0);
@@ -128,7 +128,7 @@ test('apply：agent/created 时调用 toolExecHosts.set(host, cwd)', async () =>
     set: async (session, target) => { calls.push({ session, target }); return { host: target.host, cwd: target.cwd }; },
   };
   const { ctx, handlers, cfg } = fakeCtx(service);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   assert.equal(handlers.length, 1);
   const session = { header: { cwd: BASE.cwd } };
   await handlers[0].fn({ source: 'startup', agent: { id: 's1', session } });
@@ -145,7 +145,7 @@ test('apply：selectionOf 已有值时不覆盖', async () => {
     set: async () => { sets += 1; },
   };
   const { ctx, handlers, cfg } = fakeCtx(service);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   await handlers[0].fn({ source: 'startup', agent: { id: 's1', session: { header: { cwd: BASE.cwd } } } });
   assert.equal(sets, 0);
 });
@@ -158,7 +158,7 @@ test('apply：旧 wsl preset 恢复时（source=resume）也调用 set 迁移到
     set: async (session, target) => { calls.push({ session, target }); return { host: target.host, cwd: target.cwd }; },
   };
   const { ctx, handlers, cfg } = fakeCtx(service);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   const session = { header: { cwd: BASE.cwd, agentPreset: 'wsl-standard' } };
   await handlers[0].fn({ source: 'resume', agent: { id: 's1', session } });
   assert.equal(calls.length, 1);
@@ -169,7 +169,7 @@ test('apply：非 legacy preset 的 resume 不自动选', async () => {
   let sets = 0;
   const service = { hosts: () => [{ handle: 'wsl-Debian', local: false }], selectionOf: () => undefined, set: async () => { sets += 1; } };
   const { ctx, handlers, cfg } = fakeCtx(service);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   await handlers[0].fn({ source: 'resume', agent: { id: 's1', session: { header: { cwd: BASE.cwd, agentPreset: 'code' } } } });
   assert.equal(sets, 0);
 });
@@ -195,7 +195,7 @@ test('apply：子 Agent 继承父会话的 WSL 主机（父手工选主机、子
     turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 4 }),
   };
   const { ctx, handlers, cfg } = fakeCtx(service, agents);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   // source=resume + 非空白 + 非 UNC 的 cwd：只可能由父会话继承路径选中；证明不依赖 UNC 规则。
   await handlers[0].fn({ source: 'resume', agent: { id: 'child-1', session: childSession } });
   assert.equal(calls.length, 1);
@@ -219,7 +219,7 @@ test('apply：子 Agent 的父会话未选主机（本机）时不走继承；�
     turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 2 }),
   };
   const { ctx, handlers, cfg } = fakeCtx(service, agents);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   await handlers[0].fn({ source: 'startup', agent: { id: 'child-2', session: childSession } });
   assert.equal(sets, 0);
 });
@@ -240,7 +240,7 @@ test('apply：父会话选的是别的执行主机时不接管子会话', async 
     turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 2 }),
   };
   const { ctx, handlers, cfg } = fakeCtx(service, agents);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   await handlers[0].fn({ source: 'startup', agent: { id: 'child-3', session: childSession } });
   assert.equal(sets, 0);
 });
@@ -260,7 +260,7 @@ test('apply：子会话继承 set 失败后回退 UNC 自动选主机', async ()
   };
   const agents = { get: (id) => (id === 'parent-1' ? { session: parentSession } : undefined), turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 3 }) };
   const { ctx, handlers, cfg } = fakeCtx(service, agents);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   await handlers[0].fn({ source: 'startup', agent: { id: 'child-fallback', session: childSession } });
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0], { host: 'wsl-Debian', cwd: '/home/g/manual' });
@@ -286,13 +286,13 @@ test('apply：父会话不在活表时从持久化投影缓存读取 workingDire
     },
   };
   const { ctx, handlers, cfg } = fakeCtx(service, agents, extra);
-  apply(ctx, cfg);
+  apply(ctx, cfg, { log: () => {} });
   await handlers[0].fn({ source: 'resume', agent: { id: 'child-cold', session: childSession } });
   assert.deepEqual(calls, [{ host: 'wsl-Debian', cwd: '/home/g/restored' }]);
 });
 
 test('apply：autoHost=false 不安装事件监听', () => {
   const { ctx, handlers, cfg } = fakeCtx({ set: async () => {} });
-  apply(ctx, { ...cfg, autoHost: false });
+  apply(ctx, { ...cfg, autoHost: false }, { log: () => {} });
   assert.equal(handlers.length, 0);
 });
