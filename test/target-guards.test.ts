@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { DEFAULTS, normalizeConfig, resetTargetDetection, targetProblem } from '../src/config.ts';
 import { runWsl, writeScript, wslPathConvert } from '../src/wsl-io.ts';
 import { daemonSnapshot, daemonStatus, ensureDaemon, stopDaemon } from '../src/daemon-client.ts';
-import { createWslRpc } from '../src/fs-provider.ts';
+import { createWslRpc } from '../src/wsl-rpc.ts';
 import { createExplorerHandlers } from '../src/explorer.ts';
 import { registerTools } from '../src/register-tools.ts';
 
@@ -288,4 +288,12 @@ test('wsl_daemon status：空目标 ⇒ 根因旁直接给出会话内重试入�
   const out = String(await byName('wsl_daemon').execute({ action: 'status' }, {}));
   assert.match(out, EXPECT);
   assert.match(out, /wsl_status\(\{ redetect: true \}\)/, '不能只说"去改配置/重启"，要给出会话内可执行的动作');
+});
+
+test('新架构：十一个插件工具全部声明 host: independent，在 WSL 主机会话仍可调用', () => {
+  const { tools } = toolsWith(EMPTY);
+  assert.equal(tools.length, 11, '工具数变化要同步 tool-catalog / README / banner');
+  for (const tool of tools) {
+    assert.equal(tool.host, 'independent', `${tool.name} 缺少 host: independent ⇒ 选中 WSL 主机会被官方 HOST_UNSUPPORTED 拒绝`);
+  }
 });

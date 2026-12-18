@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { DEFAULTS } from '../src/config.ts';
-import { createWslRpc, DAEMON_DOWN_CODE } from '../src/fs-provider.ts';
+import { createWslRpc, DAEMON_DOWN_CODE } from '../src/wsl-rpc.ts';
 
 const CFG = { ...DEFAULTS, distro: 'TestDistro', wslHome: '/home/u', cwd: '/home/u', dshVersion: '0.2.2' };
 const REC = { token: 't', slot: 8731, meta: { port: 8731 } };

@@ -8,10 +8,8 @@
  *   · 本清单 ⇄ `src/*.ts` 里真实的 `tools.register({ name })`（多了少了都报）；
  *   · 本清单 ⇄ README 工具表的行名（文档漏写一行会被门禁拦住）。
  *
- * 注意两个作用域要分开数（别混成一个数字）：
- *   · HOST_TOOLS   —— 根插件（宿主平面）注册、任何会话都能看到的工具；
- *   · PRESET_TOOLS —— 只挂在 WSL 执行世界（`wsl` preset）里的工具（`grep`/`glob`/`wsl_tools`）。
- * 面板与 banner 上的"面板 / N 个工具"指的是 HOST_TOOLS。
+ * 0.15 起旧 WSL preset 已移除：grep/glob 由官方标准 preset 的工具经 exec-host 提供，不在本清单里。
+ * 本清单只列根插件注册的工具（全部带 host: 'independent'，在 WSL 主机会话仍可调用）。
  *
  * @module dsh-remote-wsl/tool-catalog
  */
@@ -27,14 +25,8 @@ export const HOST_TOOLS = [
   { name: 'wsl_path', summary: 'Windows ⇄ WSL 路径互转' },
   { name: 'wsl_grep', summary: '在发行版里 grep（一次 op 扫整棵树）' },
   { name: 'wsl_glob', summary: '在发行版里按 glob 列文件（一次 op）' },
+  { name: 'wsl_tools', summary: '列出/安装 WSL 侧 Rust CLI 工具（~/.local/bin）' },
   { name: 'wsl_doctor', summary: '只读体检：把探针聚合成 ready / degraded / blocked' },
-] as const;
-
-/** 只在 WSL 执行世界（preset）内注册的工具。 */
-export const PRESET_TOOLS = [
-  { name: 'grep', summary: 'WSL 内 grep（preset 作用域）' },
-  { name: 'glob', summary: 'WSL 内 glob（preset 作用域）' },
-  { name: 'wsl_tools', summary: '列出/安装 WSL 侧 Rust CLI 工具' },
 ] as const;
 
 /** 宿主平面工具数（banner 与 README 正文都取这个值，不再手写）。 */

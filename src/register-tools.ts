@@ -17,7 +17,7 @@ import {
   ensureDaemon, stopDaemon, daemonPrompt, daemonStatus, daemonSnapshot, readDaemonMeta, stateDirLinux, unc,
 } from './daemon-client.ts';
 import { withModulePrefix } from './explorer.ts';
-import { presetStatus } from './preset.ts';
+import { execHostRegistrationOf } from './exec-host-wsl.ts';
 import { targetProblem, configDetection, refreshAutoTarget, REDETECT_HINT, configWarnings } from './config.ts';
 import { routeMismatch } from './daemon-launch.ts';
 // T47（P0 修复，**只加这一行 import，逻辑一行未改**）：`WebHost.start()` 的脚本里有
@@ -33,6 +33,7 @@ import { PLUGIN_VERSION, PROTOCOL_VERSION } from './plugin-version.ts';
 import { runWsl, wslPathConvert, sweepOwnTempFiles, readLogViaWsl, shellPreamble, writeScript, removeScript, reapWsl, sleep, renderText, resolveVersion, readPin, writePin } from './wsl-io.ts';
 import { installCommandGate } from './command-policy.ts';
 import { resolveSearchRoot, searchGlob, searchGrep } from './search-tool.ts';
+import { createWslRpc } from './wsl-rpc.ts';
 import { doctorReport } from './doctor.ts';
 import { collectDoctorFacts } from './doctor-facts.ts';
 
@@ -310,7 +311,7 @@ export function renderRedetectResult(result, config) {
   const lines = [
     `redetect: ✅ 已重新探测：distro=${config.distro} wslHome=${config.wslHome} cwd=${config.cwd}` +
       `${result.changed ? '（已更新配置）' : '（与之前相同）'}；宿主侧工具（wsl_exec / wsl_agent / 面板）立即生效。` +
-      `⚠️ wsl 预设的文件/搜索子插件是**注册时快照**，需重启 DSH 才跟随新目标。`,
+      `⚠️ exec-host WSL 执行主机的 handle / 显示名在启动注册时固定；distro 改了以后需重启 DSH 让注册对齐（exec-host 传输本身读取同一份 config）。`,
   ];
   const prevDistro = result.previous?.distro ?? '';
   const nextDistro = result.current?.distro ?? '';
@@ -362,6 +363,7 @@ export function registerTools(deps) {
       return resolveSearchRoot(config, args?.path, cwd);
     };
     tools.register({
+      host: 'independent',
       name: 'wsl_grep',
       description:
         'Search file contents **inside the WSL distribution** with the resident daemon: one RPC scans the whole tree in the distro (no 9P walk, no Windows ripgrep). Use this INSTEAD of `grep` whenever the path is a WSL path (`\\\\\\\\wsl.localhost\\\\<distro>\\\\…`, a Linux absolute path, or a relative path under a WSL cwd). `pattern` is a POSIX ERE, plus \\\\d \\\\w \\\\s and a leading (?i); .git and node_modules are always skipped and .gitignore is NOT honored (same on every backend). Result caps apply; narrow `path` when truncated.',
@@ -389,6 +391,7 @@ export function registerTools(deps) {
     });
 
     tools.register({
+      host: 'independent',
       name: 'wsl_glob',
       description:
         'List files **inside the WSL distribution** matching a glob, executed by the resident daemon in one RPC (fd/find inside the distro; no 9P walk from Windows). Use this INSTEAD of `glob` when the path is a WSL path (`\\\\\\\\wsl.localhost\\\\<distro>\\\\…`, Linux absolute, or relative under a WSL cwd). `*` does not cross "/", `**` crosses directories, `?` matches one character, `[abc]` is a class, `[!abc]` negates. .git and node_modules are skipped; .gitignore is NOT honored. Results are capped.',
@@ -413,6 +416,47 @@ export function registerTools(deps) {
 
 
     tools.register({
+      host: 'independent',
+      name: 'wsl_tools',
+      description: [
+        'List or install the Rust command-line tools available inside the WSL distribution (ripgrep, fd, ast-grep/sg, sd, bat, tokei, difftastic/difft, dust, procs, xh, hexyl, qsv, typos, taplo, just, delta, rga, hyperfine).',
+        'action="list" reports which ones are already available (PATH or auto-installed under ~/.local/bin) with their paths.',
+        'action="install" downloads the requested tool from GitHub Releases into ~/.local/bin without sudo; failures return the reason plus the manual install command.',
+        'These binaries are usable from wsl_exec or a WSL exec-host bash session.',
+      ].join(' '),
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', description: '"list" (default) or "install".' },
+          tool: { type: 'string', description: 'Tool id to install when action="install" (e.g. ast-grep, sd, bat).' },
+        },
+      },
+      output: { schema: { type: 'string' }, render: renderText },
+      execute: async (args, exec) => {
+        const rpc = createWslRpc(config);
+        const action = String(args.action ?? 'list');
+        if (action === 'install') {
+          const id = String(args.tool ?? '').trim();
+          if (!id) throw new Error('wsl_tools: action="install" requires tool="<id>"');
+          const r = await rpc.call('provision', '', { tools: [id], autoInstall: config.searchAutoInstall !== false }, exec?.signal);
+          const entry = r?.tools?.[id];
+          const notes = Array.isArray(r?.notes) ? r.notes : [];
+          const head = entry?.path ? `installed ${id} → ${entry.path} (${entry.source})` : `could not install ${id}`;
+          return `${head}\n${notes.join('\n')}`.trim();
+        }
+        const r = await rpc.call('provision', '', { list: true, autoInstall: false }, exec?.signal);
+        const rows = [];
+        for (const item of r?.catalog ?? []) {
+          const t = r?.tools?.[item.id];
+          const state = t?.path ? `✅ ${t.source} ${t.path}` : '❌ missing';
+          rows.push(`${item.id.padEnd(12)} ${state}`);
+        }
+        const notes = Array.isArray(r?.notes) ? r.notes : [];
+        return `Rust CLI tools in WSL:\n${rows.join('\n')}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
+      },
+    });
+    tools.register({
+      host: 'independent',
       name: 'wsl_doctor',
       description:
         'One-shot, READ-ONLY WSL plugin diagnosis. Aggregates the plugin\'s own probes (distros, target, DSH version, version drift, resident daemon, proxy, config warnings) into a verdict — ready / degraded / blocked — with per-check detail and concrete remedies (which tool to call or which config to set). Call it first when something feels wrong on the remote side, instead of guessing. It does NOT start the daemon or modify anything.',
@@ -440,6 +484,7 @@ export function registerTools(deps) {
     });
 
     tools.register({
+      host: 'independent',
       name: 'wsl_status',
       description:
         'Report the WSL remote-host picture: available distros, the DSH desktop version this Windows install runs, the version pinned inside WSL, any drift between them, the dsh versions already materialized in the WSL pnpm dlx cache, the shell-environment injection switch, the localhostForwarding setting that the WSL2 port forwarding depends on, the resident remote runtimes this plugin holds, and the effective WSL identity (actual distro/user/home/platform/arch). Read-only and cheap; call it before blaming the remote side. Pass `redetect: true` to re-run target auto-detection in-session (clears the process-wide cache and re-probes; explicit distro/wslHome are never overwritten).',
@@ -451,7 +496,7 @@ export function registerTools(deps) {
             description:
               'Re-run target auto-detection once **in this session** and apply it (clears the process-wide detection cache, then re-probes the default distro + $HOME). ' +
               'Use it when the target is unresolved because WSL was cold/hung at DSH startup — no DSH restart needed for host-side tools (wsl_exec / wsl_agent / wsl_status / panel). ' +
-              'Explicit distro/wslHome/cwd are never overwritten. Note: the `wsl` agent preset snapshots its config at registration, so its file/search tools still need a DSH restart.',
+              'Explicit distro/wslHome/cwd are never overwritten. Note: the exec-host WSL registration handle/displayName are fixed at startup, so after changing the distro restart DSH to realign the host.',
           },
         },
       },
@@ -646,35 +691,6 @@ uname -m
         } else {
           daemonLine = `not running（${dstat.kind}: ${dstat.error}）`;
         }
-        const ps = presetStatus();
-        // 内置技能目录解析不到 ⇒ `dsh-doc` / `dsh-upgrade-plugin` 在 WSL 会话里没有，这是**可观测的降级**，
-        // 不是"无所谓"：必须出现在状态行里，否则用户只会觉得"WSL 里少了个技能"却无从归因。
-        const skillsNote = Array.isArray(ps.skills)
-          ? `，内置技能目录=已解析（${ps.skills.length}）`
-          : '，内置技能目录未解析到（dsh-doc / dsh-upgrade-plugin 缺失）';
-        // 与 standard 的行集差异（运行时自检；发布前门禁见 scripts/check-preset-parity.ts）。
-        // 三种结局分开写：没自检 ≠ 一致 —— 否则"没跑过"会被读成"没问题"，而"自检失败"又会被
-        // 读成"宿主不支持"。注意：读的是**宿主当前**的 standard composition，用户可能用 Web 编辑器
-        // 改过 ⇒ 只有"缺行/包名不同"才告警，多行/顺序只记录。
-        const driftNote = ps.drift
-          ? ps.driftSevere
-            ? `；⚠️ 与 standard 行集不同：${ps.drift}`
-            : `；与 standard 行集不同（仅多行/顺序，可能来自你自定义 standard）：${ps.drift}`
-          : ps.driftChecked
-            ? '；与 standard 行集一致'
-            : `；漂移自检未执行（${ps.driftReason ?? '原因未知'}）`;
-        const presetLine =
-          ps.phase === 'registered'
-            ? ps.broken
-              ? `注册但 broken（UI 不可选）：${String(ps.broken).replace(/\n/g, ' | ')}`
-              : `已注册（id=wsl，plugins=${ps.plugins}${skillsNote}${driftNote}）`
-            : ps.phase === 'failed'
-              ? `注册失败：${ps.broken ?? 'unknown'}`
-              : ps.phase === 'unavailable'
-                ? '不可用（该 DSH 版本不支持运行时注册 preset）'
-                : ps.phase === 'registering'
-                  ? '注册中'
-                  : '未初始化（插件未加载？）';
         return [
           `plugin: dsh-remote-wsl@${PLUGIN_VERSION}（版本 = 本仓 package.json；升级/回滚见 README）`,
           ...(cfgWarnings.length
@@ -735,13 +751,14 @@ uname -m
           ...(daemonState.collisions.length ? [`daemon port notes: ${daemonState.collisions.join(' | ')}`] : []),
           `resident runtimes (in-host backend only): ${[...runtimes.entries()].filter(([, r]) => !r.closed).map(([k, r]) => `${k}(turn ${r.turns})`).join(', ') || '(none)'}`,
           `web hosts: ${[...webHosts.keys()].join(', ') || '(none)'}`,
-          `wsl preset: ${presetLine}`,
+          `exec host: ${execHostRegistrationOf(config) ? `enabled（handle=${execHostRegistrationOf(config).handle}；唯一 WSL 执行路径）` : 'disabled（execHost:false 或 distro 未配置）'}`,
           `pid files in WSL /tmp: ${pidFiles}（>0 表示可能有 in-host 孤儿运行时；首次有副作用的调用会清）`,
         ].join('\n');
       },
     });
 
     tools.register({
+      host: 'independent',
       name: 'wsl_exec',
       description:
         'Run a bash command inside the WSL distro (the remote terminal). The process, its filesystem and its tools live in WSL; cwd is a Linux path. Returns exit code, stdout and stderr. ' +
@@ -795,6 +812,7 @@ ${command}
     });
 
     tools.register({
+      host: 'independent',
       name: 'wsl_agent',
       description:
         'Delegate a task to the resident WSL-side dsh agent (dsh --profile sdk over stdio JSON-RPC), held by a resident daemon inside WSL. Its tools, MCP servers, skills and file writes all happen in WSL, and it runs the same dsh version as this Desktop install. ' +
@@ -937,6 +955,7 @@ ${command}
     });
 
     tools.register({
+      host: 'independent',
       name: 'wsl_daemon',
       description:
         'Manage the resident WSL-side daemon that holds the remote dsh runtimes. ' +
@@ -1180,6 +1199,7 @@ ${command}
     });
 
     tools.register({
+      host: 'independent',
       name: 'wsl_open_ui',
       description:
         'Serve the DSH Web UI from inside WSL and open it in a Windows app window. This is the supported stand-in for "connect the Desktop shell to a remote host": the Desktop shell cannot attach to a remote host (its host is spawned locally), but the browser client can, because it talks to whatever origin served the page. Returns the launch URL (it carries a per-process token). ' +
@@ -1219,6 +1239,7 @@ ${command}
     });
 
     tools.register({
+      host: 'independent',
       name: 'wsl_sync_version',
       description:
         'Align the WSL side with this Desktop install: read the Desktop dsh version, compare it with the version pinned inside WSL, optionally warm the WSL package cache for that exact version, and repair the pin. Upstream has no version negotiation across hosts, and a mismatched package only disables plugins silently, so this check has to be explicit.',
@@ -1268,6 +1289,7 @@ ${command}
     // 第 7 个工具：路径互转。与 `dsh-wsl-tool` 的 `wsl-path` 是**同类能力**（那边用连字符，
     // 本插件沿用自己既有的 snake_case 命名）。纯字符串转换、只读、无副作用、不要求路径存在。
     tools.register({
+      host: 'independent',
       name: 'wsl_path',
       description:
         'Convert a path between Windows and WSL forms by wrapping the distro\'s own `wslpath` — the same capability as `dsh-wsl-tool`\'s `wsl-path`, under this plugin\'s existing snake_case naming. ' +

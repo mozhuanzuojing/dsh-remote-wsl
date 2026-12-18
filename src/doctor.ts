@@ -137,7 +137,7 @@ export function doctorReport(facts: DoctorFacts = {}): DoctorReport {
   }
 
   // 7.6) exec-host 的受限 bash 需要 bubblewrap（2026-12-17 实测：没有时官方 SANDBOX_UNAVAILABLE）
-  // 只 warn：文件读写/围栏不需要 bwrap；且本项只查常见路径，装在别处并加入 PATH 的情况可能误报。
+  // 只 warn：文件读写/围栏不需要 bwrap；本项只查常见路径（含 ~/.local/bin）与 PATH 可能不同的安装位置仍可能误报。
   if (facts.bwrap === null || facts.bwrap === undefined) {
     add({ id: 'bwrap', status: 'skip', title: 'exec-host 沙箱（bubblewrap）', detail: '未探测（execHost 关闭或发行版未运行）' });
   } else if (facts.bwrap.present === true) {
@@ -151,7 +151,8 @@ export function doctorReport(facts: DoctorFacts = {}): DoctorReport {
       detail: `未在常见路径找到 bubblewrap（查过：${searched}）—— 选中 WSL 执行主机执行受 workspace-write/read-only 约束的 bash 会报 SANDBOX_UNAVAILABLE；文件读写、edit、patch 与围栏不受影响`,
       remedy: [
         '在 WSL 里安装：sudo apt-get update && sudo apt-get install -y bubblewrap',
-        '验证：wsl_exec command="command -v bwrap"（或在 WSL 终端里执行）',
+        '无法 sudo（Debian 13 实测可行）：apt-get download bubblewrap → dpkg-deb -x bubblewrap_*.deb /tmp/bw → install -D -m755 /tmp/bw/usr/bin/bwrap ~/.local/bin/bwrap（需 unprivileged userns 可用）',
+        '验证：系统安装用 wsl_exec command="command -v bwrap"；用户目录安装用 wsl_exec command="~/.local/bin/bwrap --version"（exec-host 启动 PATH 已前置 ~/.local/bin，但普通 wsl_exec 非登录 shell 不一定有）',
         '若已装在其它路径且 PATH 可见，可忽略本项（wsl_doctor 只做常见路径的只读探测，不启动发行版）',
         '临时使用：让该会话以 danger-full-access 运行（不推荐，会失去命令沙箱）',
       ],

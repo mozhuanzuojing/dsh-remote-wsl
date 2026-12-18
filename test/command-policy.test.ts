@@ -6,7 +6,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assessWslCommand, installCommandGate } from '../src/command-policy.ts';
-import { buildWslPresetPlugins } from '../src/preset.ts';
 
 const DANGEROUS = [
   ['rm -rf /tmp/x', 'delete-files'],
@@ -86,16 +85,4 @@ test('installCommandGate：只拦指定工具名，WSL preset 的 bash 可单独
   assert.equal(await ctx.run(execution('ls', 'bash'), () => 'next'), 'next');
   const denied = await ctx.run(execution('rm -rf /tmp/x', 'bash'), () => 'next');
   assert.equal(denied.kind, 'deny');
-});
-
-test('WSL preset 已包含 command-policy 子插件，标准 preset 不受影响', () => {
-  const plugins = buildWslPresetPlugins({ distro: 'TestDistro', wslHome: '/home/u', cwd: '/home/u', dshVersion: '0.2.1-rc.3' });
-  const world = plugins.find((row) => row.id === 'wsl-world');
-  const policy = world.config.find((row) => row.id === 'wsl-command-policy');
-  assert.equal(policy.name, 'dsh-remote-wsl/command-policy');
-  assert.deepEqual(policy.config.toolNames, ['bash']);
-  assert.equal(policy.config.commandPolicy, 'standard');
-  const off = buildWslPresetPlugins({ distro: 'TestDistro', wslHome: '/home/u', cwd: '/home/u', dshVersion: '0.2.1-rc.3', commandPolicy: 'off' });
-  const offPolicy = off.find((row) => row.id === 'wsl-world').config.find((row) => row.id === 'wsl-command-policy');
-  assert.equal(offPolicy.config.commandPolicy, 'off');
 });

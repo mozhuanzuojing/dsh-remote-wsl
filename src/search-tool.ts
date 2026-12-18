@@ -1,35 +1,17 @@
 /**
- * dsh-remote-wsl / search-tool —— **WSL 内搜索**的模型面工具：`grep` 与 `glob`。
+ * dsh-remote-wsl / search-tool —— 插件自有工具 wsl_grep / wsl_glob 的 WSL 守护搜索后端。
  *
- * 为什么不挂 `@deepseek-ai/dsh-tool-fs-search`：它 spawn 的是打包的 **Windows** ripgrep，
- * 模型给的是 Linux 路径（`/home/g/...`），在它眼里不成立。这里把自己的两个工具注册进
- * WSL 执行世界（preset 的 isolate realm 或 headless 的宿主平面），执行体走 daemon 的
- * `{op:'search'}` —— grep/find 都在发行版里跑。
- *
- * 注册形态照抄本插件已有的七个工具（`tools.register({name, description, parameters,
- * output:{schema, render: renderText}, execute})`）——不 import `@deepseek-ai/dsh-tools`
- * （link: 安装拿不到裸包，见 README「零运行时依赖」）。
- *
- * 2026-10-27 搜索层修复（工具面）：
- *   · F-12：daemon 现在会在后台装 rg/fd，`provision` 可能返回 `installing` / `failed`。
- *     这里把状态翻成模型能读的提示（"本次用慢后端兜底、稍后重试更快"），失败带手动安装命令，
- *     不再让"工具正在装/装失败"变成用户看不见的噪声。
- *   · F-13：描述不再承诺三个后端都支持的 PCRE 语法；后端 stderr 以 `[grep warnings]` 形式回给模型，
- *     避免 GNU grep 后端静默返回 "no matches" 的假阴性。
- *   · F-23：描述写明 .git/node_modules 跳过、但 .gitignore **不**生效（rg/fd 加 --no-ignore，
- *     与 GNU grep/find 对齐），别让模型以为忽略规则是稳定的。
+ * 模型在 exec-host 会话里的 grep/glob 已由官方 dsh-tool-fs-search 走 exec-host-wsl 执行；
+ * 这里只为 wsl_grep / wsl_glob（host: independent 的显式逃生口/本地会话工具）保留搜索实现。
+ * 搜索在 WSL 常驻守护内执行（{op:'search'}），/mnt/<drive> 优先走 Windows 原生 ripgrep。
  *
  * @module dsh-remote-wsl/search-tool
  */
-import { parseUnc, createWslRpc } from './fs-provider.ts';
-import { renderText } from './wsl-io.ts';
+import { parseUnc, createWslRpc } from './wsl-rpc.ts';
 
 import { normalizeConfig, targetProblem } from './config.ts';
 import { isNativeMountPath, windowsDriveForMount } from './native-mount.ts';
 import { nativeGrep, nativeGlob } from './native-search.ts';
-export const name = 'dsh-remote-wsl-search';
-export const inject = [];
-
 /**
  * `/mnt` 目标优先用 Windows rg 原生搜索。
  *
@@ -283,123 +265,3 @@ function normalizedHint(result) {
 }
 
 const hintsOf = (result) => `${provisionHint(result?.provision)}${normalizedHint(result)}${warningHint(result)}`;
-
-const grepDescription = [
-  'Search file contents inside the WSL distribution (recursive, line-numbered, skips binary files, .git and node_modules).',
-  'Use this instead of a Windows-side search: paths are Linux paths and the search runs inside the distribution.',
-  '`pattern` is a regular expression: POSIX ERE, plus the portable shorthands \\d \\w \\s and a leading (?i), which are translated so every backend (ripgrep / ugrep / GNU grep) behaves the same.',
-  'Other PCRE-only constructs (lookaround, (?:...), backreferences) are not portable: they are passed through, and backend warnings are reported in the result — do not assume an empty result means the pattern was valid.',
-  'Set fixed_string to search literal text (no translation). Ignore files are NOT honored: .git and node_modules are always skipped, and the result set is the same on every backend.',
-  'Results are capped; narrow `path` or the pattern when truncated.',
-].join(' ');
-
-const globDescription = [
-  'List files inside the WSL distribution matching a glob pattern (fd/find + glob match inside the distribution).',
-  '`*` does not cross path separators, `**` crosses directory levels (when it is a whole path segment), `?` matches one character, `[abc]` is a character class and `[!abc]`/`[^abc]` negates it.',
-  'A pattern without "/" matches base names. .git and node_modules are skipped; ignore files (.gitignore etc.) are NOT honored, so fd and find return the same set. Results are capped.',
-].join(' ');
-
-/**
- * 注册 grep/glob 两个工具。
- * @param ctx - cordis 上下文（注入 `tools`）
- * @param rawConfig - `distro` / `daemonPort` / `wslHome` / `cwd`
- */
-export function apply(ctx, rawConfig = {}) {
-  const config = normalizeConfig(rawConfig);
-  const rpc = createWslRpc(config);
-  ctx.inject(['tools'], (toolsCtx) => {
-    const tools = typeof toolsCtx.get === 'function' ? toolsCtx.get('tools') : undefined;
-    if (!tools || typeof tools.register !== 'function') {
-      process.stderr.write('remote-wsl: tools 服务不可用，WSL 搜索工具未注册\n');
-      return;
-    }
-
-    tools.register({
-      name: 'grep',
-      description: grepDescription,
-      parameters: {
-        type: 'object',
-        properties: {
-          pattern: { type: 'string', description: 'Regular expression (POSIX ERE; \\d \\w \\s and a leading (?i) are translated for portability). Required.' },
-          path: { type: 'string', description: 'Directory or file to search (WSL path, UNC, or relative to the session cwd). Defaults to the session cwd.' },
-          fixed_string: { type: 'boolean', description: 'Treat the pattern as literal text instead of a regular expression (no shorthand translation).' },
-          ignore_case: { type: 'boolean', description: 'Case-insensitive match (equivalent to a leading (?i)).' },
-          max_matches: { type: 'integer', description: 'Cap on returned matches (default 500).' },
-        },
-      },
-      output: { schema: { type: 'string' }, render: renderText },
-      execute: async (args, exec) => {
-        const path = await resolveLinuxPath(ctx, config, args.path, exec);
-        return searchGrep(config, {
-          pattern: args.pattern,
-          path,
-          fixedString: args.fixed_string === true,
-          ignoreCase: args.ignore_case === true,
-          maxMatches: args.max_matches,
-          signal: exec?.signal,
-        });
-      },
-    });
-
-    tools.register({
-      name: 'glob',
-      description: globDescription,
-      parameters: {
-        type: 'object',
-        properties: {
-          pattern: { type: 'string', description: 'Glob pattern, e.g. **/*.ts or src/*.js. Required.' },
-          path: { type: 'string', description: 'Root directory (WSL path, UNC, or relative to the session cwd). Defaults to the session cwd.' },
-          max_results: { type: 'integer', description: 'Cap on returned paths (default 1000).' },
-        },
-      },
-      output: { schema: { type: 'string' }, render: renderText },
-      execute: async (args, exec) => {
-        const path = await resolveLinuxPath(ctx, config, args.path, exec);
-        return searchGlob(config, {
-          pattern: args.pattern,
-          path,
-          maxResults: args.max_results,
-          signal: exec?.signal,
-        });
-      },
-    });
-    tools.register({
-      name: 'wsl_tools',
-      description: [
-        'List or install the Rust command-line tools available inside the WSL distribution (ripgrep, fd, ast-grep/sg, sd, bat, tokei, difftastic/difft, dust, procs, xh, hexyl, qsv, typos, taplo, just, delta, rga, hyperfine).',
-        'action="list" reports which ones are already available (PATH or auto-installed under ~/.local/bin) with their paths.',
-        'action="install" downloads the requested tool from GitHub Releases into ~/.local/bin without sudo; failures return the reason plus the manual install command.',
-        'These binaries are then usable from wsl_exec/bash as well as the dedicated grep/glob tools.',
-      ].join(' '),
-      parameters: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', description: '"list" (default) or "install".' },
-          tool: { type: 'string', description: 'Tool id to install when action="install" (e.g. ast-grep, sd, bat).' },
-        },
-      },
-      output: { schema: { type: 'string' }, render: renderText },
-      execute: async (args, exec) => {
-        const action = String(args.action ?? 'list');
-        if (action === 'install') {
-          const id = String(args.tool ?? '').trim();
-          if (!id) throw new Error('wsl_tools: action="install" requires tool="<id>"');
-          const r = await rpc.call('provision', '', { tools: [id], autoInstall: config.searchAutoInstall !== false }, exec?.signal);
-          const entry = r?.tools?.[id];
-          const notes = Array.isArray(r?.notes) ? r.notes : [];
-          const head = entry?.path ? `installed ${id} → ${entry.path} (${entry.source})` : `could not install ${id}`;
-          return `${head}\n${notes.join('\n')}`.trim();
-        }
-        const r = await rpc.call('provision', '', { list: true, autoInstall: false }, exec?.signal);
-        const rows = [];
-        for (const item of r?.catalog ?? []) {
-          const t = r?.tools?.[item.id];
-          const state = t?.path ? `✅ ${t.source} ${t.path}` : '❌ missing';
-          rows.push(`${item.id.padEnd(12)} ${state}`);
-        }
-        const notes = Array.isArray(r?.notes) ? r.notes : [];
-        return `Rust CLI tools in WSL:\n${rows.join('\n')}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
-      },
-    });
-  });
-}

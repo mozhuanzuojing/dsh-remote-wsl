@@ -96,39 +96,14 @@ function renderHeader(props) {
 								if (cwd === null) return;
 								if (primaryIsSession) {
 									run(`openbrowse:${cwd}`, async (signal) => {
-// 2026-10-29（P2）：「在此目录新建会话」默认落 **WSL preset**（agentPreset:'wsl'）。
-// 顺序：① addWorkspace 把 UNC 登记为 host 工作区；② **host** explorer.newSession 建会话（带 preset，
-// 返回 presetApplied / agentPreset / presetError 这些**事实**）；③ uiWorkspace.openSession(sessionId) 切主视图。
-// 为什么不直接 uiWorkspace.startSession(workspaceId, { agentPreset:'wsl' })（该 options 真实存在，不是臆造：
-// dsh-client-ui-workspace/lib/client.js:1500-1502 解构 agentPreset、:1525 透传给 connectBlank）：
-//   · startSession 返回 void，失败被吞成 console.warn（:1525 的 .catch）⇒ 面板拿不到"preset 到底应用没应用"，
-//     也拿不到"会话到底建没建"；宿主 newSession 会回事实字段，满足失败透明；
-//   · WSL preset 没注册时宿主抛 agent-preset/not-found：我们这边会**降级重试**并报 presetApplied:false，
-//     而 startSession 那条路直接不建会话、只弹平台 toast。
-// 所以 startSession 只作兜底：宿主没有 sessionController 服务（非 Web profile ⇒ E_UNAVAILABLE）时，回到
-// 上游唯一可用的路径，并把 agentPreset 显式传进去。
+// 0.15：面板新建会话走官方 exec-host（旧 WSL preset 已移除，不再回落 startSession）：
+// ① addWorkspace 把 UNC 登记为 host 工作区；② explorer.newSession 建标准 preset 会话，
+// 宿主侧通过 toolExecHosts.set 选中 WSL 执行主机并校验目录；③ uiWorkspace.openSession 切主视图。
 const ws = await api.addWorkspace({ path: cwd }, signal);
 const nav = ctx && typeof ctx.get === "function" ? ctx.get("uiWorkspace") : undefined;
-const canStart = !!(nav && typeof nav.startSession === "function");
-let created = null;
-try {
-created = await api.newSession({ path: cwd, workspaceId: ws && ws.ok === true && ws.id ? ws.id : undefined }, signal);
-} catch (error) {
-const apiCode = error && error.detail && typeof error.detail.code === "string" ? error.detail.code : null;
-// 只有「宿主没有 sessionController」（E_NO_SESSION）才回落 startSession；宿主建会话失败也是 503，
-// 但那是 E_UNAVAILABLE —— 回落会把真实错误吞掉并谎报成功（2026-10-29 review 修正）。
-if (canStart && apiCode === "E_NO_SESSION") {
-const workspaceId = ws && ws.ok === true && ws.id ? ws.id : undefined;
-const opening = workspaceId === undefined ? nav.startSession() : nav.startSession(workspaceId, { agentPreset: "wsl" });
-if (opening && typeof opening.then === "function") await opening;
-return { ok: true, workspaceId: workspaceId ?? null, cwd: ws && ws.uncPath ? ws.uncPath : cwd, presetRequested: "wsl", presetApplied: null };
-}
-throw error;
-}
-// 切主视图：openSession(target) = replaceMain(..., "reveal")（同文件 :1471-1473），但它要求该 id 已在
-// 客户端会话表里（否则 sessions.retain 抛 unknown session：dsh-api-session-controller/lib/client.js:3846
-// → lib/types/client/sessions/manager.js:70）。新增行是经 api-session/added **推送**到达的，与我们的 HTTP
-// 返回存在竞态 ⇒ 短暂重试；仍失败就如实报 opened:false（会话已建好，可从左侧会话列表打开），不假装切过去。
+const created = await api.newSession({ path: cwd, workspaceId: ws && ws.ok === true && ws.id ? ws.id : undefined }, signal);
+// 切主视图：openSession 要求该 id 已在客户端会话表里（api-session/added 推送与 HTTP 返回有竞态）
+// ⇒ 短暂重试；仍失败就如实报 opened:false（会话已建好，可从左侧会话列表打开），不假装切过去。
 let opened = false;
 let openError = null;
 if (nav && typeof nav.openSession === "function" && typeof created.sessionId === "string" && created.sessionId.length > 0) {
@@ -147,11 +122,10 @@ ok: true,
 sessionId: created.sessionId,
 workspaceId: typeof created.workspaceId === "string" ? created.workspaceId : ws && ws.id ? ws.id : null,
 cwd: typeof created.cwd === "string" && created.cwd.length ? created.cwd : ws && ws.uncPath ? ws.uncPath : cwd,
-agentPreset: typeof created.agentPreset === "string" ? created.agentPreset : null,
-presetRequested: typeof created.presetRequested === "string" ? created.presetRequested : "wsl",
-presetApplied: created.presetApplied === true,
-presetDegraded: created.presetDegraded === true,
-presetError: typeof created.presetError === "string" ? created.presetError : null,
+hostRequested: typeof created.hostRequested === "string" ? created.hostRequested : null,
+hostApplied: created.hostApplied === true,
+host: typeof created.host === "string" ? created.host : null,
+hostCwd: typeof created.hostCwd === "string" ? created.hostCwd : null,
 opened,
 openError: openError === null ? null : String(openError && openError.message ? openError.message : openError),
 };

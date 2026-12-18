@@ -1,10 +1,8 @@
 /**
  * dsh-remote-wsl / config —— **全插件唯一一份默认配置**。
  *
- * 为什么单独成文件（2026-10-27 换角度评审第 3 条）：默认值以前散在四处
- * （`index.ts` / `preset.ts` / `search-tool.ts` / `fs-provider.ts`），改一处漏三处；
- * 实锤例子：`fs-provider` 的 `readTextMaxBytes` 因为 `preset.ts` 只转发四个键而**部署不可调**。
- * 现在所有宿主侧模块都从 `normalizeConfig()` 取同一份合并结果，preset 也**原样转发全部键**。
+ * 所有宿主侧模块都从 `normalizeConfig()` 取同一份合并结果；0.15 移除旧 WSL preset / fs-provider /
+ * shell-provider 后，只保留实际仍有消费者的配置键。
  *
  * ### 2026-10-28：`distro` / `wslHome` 改为「空 = 自动探测」
  *
@@ -78,39 +76,22 @@ export const DEFAULTS = {
   /** 并发启动锁最多等多久（毫秒）。 */
   daemonLockWaitMs: 45000,
 
-  // ── WSL 原生 shell（preset 里的 ctx.shell 替代实现，见 src/shell-provider.ts）─────
-  /** 单条 bash 命令的默认超时（毫秒）；模型可用 timeoutMs 覆盖，上限是 shellMaxTimeoutMs。 */
-  shellTimeoutMs: 120000,
-  /** 单条命令允许的最大超时（毫秒）；超过按此值夹紧。 */
-  shellMaxTimeoutMs: 600000,
-  /** 每条流保留的字节上限（超出丢弃并标 truncated）；与 dsh-bash-local 的 maxOutputBytes 同值。 */
-  shellMaxOutputBytes: 64 * 1024,
-  /** kill 时 SIGTERM → SIGKILL 的宽限（毫秒）。 */
-  shellGraceMs: 3000,
-
-  // ── 文件世界 ────────────────────────────────────────────────────────────────
-  /** readText 的字节上限：宿主 readText 区间 <10MiB，16MiB 覆盖并留余量；更大的走真流式。 */
-  readTextMaxBytes: 16 * 1024 * 1024,
-
-  /**
-   * 世界路由（默认开）：cwd 落在本发行版 UNC 路径上的**空白会话**自动落到 WSL 执行世界
-   * （`wsl-<默认模式>` 变体优先，其次 `wsl`）。
-   *
-   * 为什么要有它（2026-11-24 根因）：宿主平面（standard preset）在 UNC 工作区里只有一条补丁通路
-   * （`fs-unc-bridge`），grep/glob 仍然是宿主自带的 Windows ripgrep 走 9P —— 守护侧的
-   * `{op:'search'}` 一次扫完整棵树的能力**根本到不了**这类会话。用户看到的那条
-   * "WSL 插件有时候报错、状态却正常"就是这套错配的下游。关掉它（`worldRoute: false`）则维持旧行为。
-   */
-  worldRoute: true,
+  // ── 执行主机 ────────────────────────────────────────────────────────────────
 
   // ── 官方执行主机（WSL provider） ──────────────────────────────────────────
   /**
    * 是否把本发行版注册为 DSH 官方执行主机（`ctx.execHosts`，DSH 0.3.0-rc.3+ 的实验能力）。
    * 开启后主机选择器里多一个 `wsl-<distro>`：选中它的会话里，官方 `read/write/edit`、`grep/glob`、
    * `bash` 通过 `wsl.exe --exec node daemon.js serve --stdio` 在 WSL 内执行（复用官方语义与围栏）。
-   * 没有 `execHosts` 服务（未启用 exec-host bundle）时什么也不会发生；设 false 可完全回退旧行为。
+   * 这是插件唯一的 WSL 执行路径；没有 `execHosts` 服务时什么也不会发生，设 false 明确关闭 WSL 执行。
    */
   execHost: true,
+  /**
+   * 自动选主机（默认开）：cwd 落在本发行版 UNC 路径上的**新建空白会话**（agent/created source=startup，
+   * 且尚未选择执行主机）自动用官方 `toolExecHosts.set` 选中本插件的 WSL 执行主机。
+   * 不做路径级文件路由；会话内所有工具调用由官方 exec-host 按主机选择统一路由。
+   */
+  autoHost: true,
   /** 执行主机 handle；空 = `wsl-<distro>`。与其他提供方冲突时改成别的值。 */
   execHostHandle: '',
   /** 主机选择器里显示的名字；空 = `WSL · <distro>`。 */

@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-wsl",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Remote-WSL for the DeepSeek Harness: treat a WSL distro as a remote execution host — status, terminal, resident remote dsh agent (SDK), Web UI window, and desktop-version parity. The DSH desktop shell cannot attach to a remote host (its host is spawned locally), so this plugin is the honest equivalent: it drives the WSL side from the Windows host instead of pretending to be a remote-connection UI.",
   "icon": "./icon.svg",
   "author": "磨砖做镜 (mozhuanzuojing) <mozhuanzuojing2020@163.com>",
@@ -22,11 +22,7 @@
     ".": "./lib/index.js",
     "./package.json": "./package.json",
     "./client": "./lib/client.js",
-    "./icon": "./icon.svg",
-    "./fs-provider": "./lib/fs-provider.js",
-    "./search-tool": "./lib/search-tool.js",
-    "./shell-provider": "./lib/shell-provider.js",
-    "./command-policy": "./lib/command-policy.js"
+    "./icon": "./icon.svg"
   },
   "files": [
     "src",
@@ -49,10 +45,8 @@
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "check": "node --experimental-strip-types scripts/check-syntax.ts",
     "check:contract": "node --experimental-strip-types scripts/check-contract.ts",
-    "check:preset": "node --experimental-strip-types scripts/check-preset-parity.ts",
-    "check:preset:strict": "node --experimental-strip-types scripts/check-preset-parity.ts --required",
     "typecheck": "tsc -p tsconfig.json",
-    "verify": "npm run check && npm run check:contract && npm run check:preset && npm run check:banner && npm run typecheck && npm test",
+    "verify": "npm run check && npm run check:contract && npm run check:banner && npm run typecheck && npm test",
     "build": "node build.ts",
     "check:pack": "node --experimental-strip-types scripts/check-pack-loadable.ts",
     "banner": "node --experimental-strip-types scripts/banner.ts --render",
@@ -64,10 +58,10 @@
   },
   "engines": {
     "node": ">=24.22.3",
-    "dsh": ">=0.3.0-rc.2"
+    "dsh": ">=0.3.0-rc.3"
   },
   "dsh": {
-    "devBaseline": "0.3.0-rc.2",
+    "devBaseline": "0.3.0-rc.3",
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -79,7 +73,7 @@
     },
     "compatibility": {
       "dshReleases": {
-        "0.3.0-rc.2": "compatible"
+        "0.3.0-rc.3": "compatible"
       }
     }
   },

@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { collectDoctorFacts, parseMeminfo, daemonFactsFromMeta } from '../src/doctor-facts.ts';
+import { collectDoctorFacts, parseMeminfo, daemonFactsFromMeta, bwrapSearchPaths } from '../src/doctor-facts.ts';
 import { doctorReport } from '../src/doctor.ts';
 
 const MEMINFO = `MemTotal:       16380460 kB
@@ -160,4 +160,22 @@ test('readBwrapViaUnc：发行版没在跑（UNC 读不到 /proc/meminfo）→ n
   // 用一个必然不存在的发行版名：existsSync(\\wsl.localhost\<name>\proc\meminfo) 为 false → null
   const r = readBwrapViaUnc(`no-such-distro-${process.pid}`);
   assert.equal(r, null);
+});
+
+test('bwrapSearchPaths：含 ~/.local/bin/bwrap（无需 sudo 的用户本地安装），忽略非绝对 home', () => {
+  assert.deepEqual(bwrapSearchPaths('/home/g'), [
+    '/usr/bin/bwrap',
+    '/bin/bwrap',
+    '/usr/local/bin/bwrap',
+    '/home/g/.local/bin/bwrap',
+  ]);
+  assert.deepEqual(bwrapSearchPaths('/home/g/'), [
+    '/usr/bin/bwrap',
+    '/bin/bwrap',
+    '/usr/local/bin/bwrap',
+    '/home/g/.local/bin/bwrap',
+  ]);
+  assert.deepEqual(bwrapSearchPaths(''), ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap']);
+  assert.deepEqual(bwrapSearchPaths(undefined), ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap']);
+  assert.deepEqual(bwrapSearchPaths('relative/home'), ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap']);
 });

@@ -44,7 +44,7 @@ try {
   const pkgDir = join(tmp, 'package');
 
   // 3) 逐个 entry 真加载（这一步就是"别人的机器上会不会炸"）
-  const entries = ['index.js', 'fs-provider.js', 'search-tool.js', 'shell-provider.js', 'command-policy.js'];
+  const entries = ['index.js'];
   for (const file of entries) {
     const target = join(pkgDir, 'lib', file);
     if (!existsSync(target)) {

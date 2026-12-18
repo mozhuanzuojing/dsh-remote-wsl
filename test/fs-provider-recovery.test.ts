@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULTS } from '../src/config.ts';
-import { createWslRpc } from '../src/fs-provider.ts';
+import { createWslRpc } from '../src/wsl-rpc.ts';
 
 const CFG = {
   ...DEFAULTS,

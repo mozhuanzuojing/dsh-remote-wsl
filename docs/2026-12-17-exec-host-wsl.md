@@ -3,7 +3,12 @@
 > 2026-12-17 · v0.14.0（已发布到 npm，tag v0.14.0）· 基线 DSH 0.3.0-rc.3
 >
 > 相关：`src/exec-host-wsl.ts`、`src/exec-host-wsl-relay.ts`、`src/config.ts`、`src/index.ts`、
-> `test/exec-host-wsl*.test.ts`、`README.md`「WSL 执行世界」/「配置」
+> `test/exec-host-wsl*.test.ts`、`README.md`「WSL 执行主机」/「配置」
+>
+> **2026-12-17 晚更新（0.15.0 开发中）**：旧 WSL preset / fs-provider / shell-provider / fs-unc-bridge / world-route 已整体删除，
+> `execHost-wsl` 是唯一 WSL 执行路径；`execHost:false` 不再回退旧路线。见 [single-exec-host.md](2026-12-17-single-exec-host.md)。
+>
+> **2026-12-18 实测补充**：Windows standard preset 只有 pwsh（不支持 exec-host），已由 `src/official-bash.ts` 动态挂载官方 `dsh-tool-bash` 补齐；`~/.local/bin/bwrap` 无需 sudo 安装成功，官方 harness 的 sandbox runner 已变为 `bwrap`。
 
 ## 1. 做了什么
 
@@ -22,7 +27,7 @@
 ```yaml
 - id: remote-wsl
   config:
-    execHost: true             # 默认 true；false 完全不注册（回退旧行为）
+    execHost: true             # 默认 true；false 完全不注册（0.15 起无旧路线可回退）
     execHostHandle: ''         # 空 = wsl-<distro>
     execHostDisplayName: ''    # 空 = WSL · <distro>
     execHostNode: ''           # WSL 侧 node 命令/绝对路径
@@ -168,7 +173,7 @@ HARNESS RESULT: PASS
 
 能："wsl_doctor" 现在多一项 **`exec-host 沙箱（bubblewrap）`**（warn，不是 fail）：
 - 只读探测：先确认发行版在跑（UNC 能读 `/proc/meminfo`），再 `existsSync` 常见路径
-  `/usr/bin/bwrap`、`/bin/bwrap`、`/usr/local/bin/bwrap`；**不执行命令、不启动发行版**
+  `/usr/bin/bwrap`、`/bin/bwrap`、`/usr/local/bin/bwrap`、`<wslHome>/.local/bin/bwrap`；**不执行命令、不启动发行版**
   （沿用 doctor-facts 的只读纪律）。装在别处且 PATH 可见的会漏报，所以状态是 warn 且文案说明
   "若已装在其它路径可忽略，以 `wsl_exec command="command -v bwrap"` 为准"。
 - 缺失时给出的补救：`sudo apt-get update && sudo apt-get install -y bubblewrap`；说明只影响
@@ -191,9 +196,8 @@ HARNESS RESULT: PASS
   或在 profile patch 给 `tool-exec-host` 开 `allowHostSwitch: true` 让模型调用
   `list_host`/`change_host`；要"每次工具调用自带 host 参数"则把 `tool-exec-host` 配成
   `style: parameter`（DSH 官方能力，不是本插件改的）。默认不启用模型切换。
-- 因此"不选择 WSL"不是"用不了"：只是官方工具在该会话走本机；WSL 相关的旧工具/桥仍在。
-  若你要的是**按路径自动归属两边**，当前官方 exec-host 的默认 switch 风格不提供；
-  旧的 WSL preset + fs-provider/fs-unc-bridge 仍是按路径的，而本次新 provider 刻意不重复那套推断。
+- 因此"不选择 WSL"不是"用不了"：只是官方工具在该会话走本机；插件的 WSL 控制面工具仍可用（`host: independent`）。
+  0.15 起旧 WSL preset / fs-provider / fs-unc-bridge 已删除；不再有按路径自动归属两边的文件路由。
 
 ### 5.3 需不需要重启 DSH？
 
@@ -215,5 +219,4 @@ HARNESS RESULT: PASS
 | `_reports/remote-wsl-file-routing-review-20261217.html` | 原审计报告追加「补记：实测 v8 帧阻塞与 relay」 |
 | `_tmp/exec-host-wsl-harness.mjs` | 真机 harness（本机证据，不入库/不在 npm files） |
 
-未做：版本号提升、发布、删除旧自研 fs/shell 路由（目标架构的后续阶段；当前两者可并存，
-`execHost: false` 即完全回退）。
+0.14.0 当时未做：版本号提升、发布、删除旧自研 fs/shell 路由；这些已在后续 0.15.0 开发中完成（见 [single-exec-host.md](2026-12-17-single-exec-host.md)）。

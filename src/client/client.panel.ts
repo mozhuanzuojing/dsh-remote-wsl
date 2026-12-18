@@ -37,17 +37,9 @@ const autoDaemonState = { attemptedDistros: new Set(), busy: false, userStoppedD
 		}
 
 		/**
-		 * 「在此目录新建会话」的结果条（2026-10-29，P2）。为什么放**接线层**而不是 helpers：
-		 * helpers chunk 已贴 400 行门禁（docs/handoff-2026-10-22.md §3「单 chunk < 400 行（门禁）」），
-		 * 而这条文案要读的是 header chunk 组装出来的**事实对象**（preset 应用了没 / 主视图切了没）。
-		 *
-		 * 三条事实口径（不许写伪成功）：
-		 *   1. `presetApplied === true` 才说"WSL preset 已应用"；false ⇒ 如实说"未应用"（旧宿主静默丢
-		 *      `agentPreset` 字段时就是 false）；`null` = 兜底路径（宿主没有 sessionController，走了
-		 *      `uiWorkspace.startSession`，它返回 void、成败不可观测）⇒ 只说"已请求"；
-		 *   2. `opened === true` 才说"已切到主视图"；false 说明会话已建好但 openSession 没成功 ⇒ 提示可
-		 *      从左侧会话列表打开 + 原因进 detail；
-		 *   3. `presetError` / `openError` 是宿主/平台原文，一律进 detail（折叠），不进主句。
+		 * 「在此目录新建会话」的结果条：只报告宿主返回的事实。
+		 * 事实口径：execHostApplied === true 才说"WSL 执行主机已应用"；opened === true 才说"已切到主视图"；
+		 * openError 原文只进 detail。旧 WSL preset 路线已移除，所以不再有 preset 降级/请求兜底。
 		 * @param t i18n 取词函数
 		 * @param result header chunk 的返回体
 		 * @returns {{text: string, detail: string|null}}
@@ -56,17 +48,15 @@ const autoDaemonState = { attemptedDistros: new Set(), busy: false, userStoppedD
 			if (result === null || typeof result !== "object" || result.ok !== true) return { text: t("session.noInfo"), detail: null };
 			const id = typeof result.sessionId === "string" && result.sessionId.length > 0 ? result.sessionId : "?";
 			const cwdText = typeof result.cwd === "string" && result.cwd.length > 0 ? result.cwd : "?";
-			if (result.presetApplied === null) return { text: t("session.requestedWsl", { cwd: cwdText }), detail: null };
+			const hostText = typeof result.host === "string" && result.host.length > 0 ? result.host : typeof result.hostRequested === "string" ? result.hostRequested : "?";
 			const details = [];
-			if (result.presetDegraded === true) details.push(t("session.presetDegradedDetail"));
-			if (typeof result.presetError === "string" && result.presetError.length > 0) details.push(result.presetError);
 			if (result.opened === false) {
 				details.push(t("session.notOpenedDetail"));
 				if (typeof result.openError === "string" && result.openError.length > 0) details.push(result.openError);
 			}
 			const detail = details.length > 0 ? details.join("\n") : null;
-			if (result.presetApplied !== true) return { text: t("session.presetNotApplied", { id, cwd: cwdText }), detail };
-			return { text: t(result.opened === true ? "session.openedWsl" : "session.createdWsl", { id, cwd: cwdText }), detail };
+			if (result.hostApplied !== true) return { text: t("session.hostNotApplied", { id, cwd: cwdText }), detail };
+			return { text: t(result.opened === true ? "session.openedWsl" : "session.createdWsl", { id, cwd: cwdText, host: hostText }), detail };
 		}
 
 		function createPanel(ctx, api, i18n) {

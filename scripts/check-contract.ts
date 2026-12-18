@@ -164,13 +164,13 @@ must(existsSync(join(ROOT, "lib/daemon.js")), "lib/daemon.js 已构建（WSL 侧
 // ── 工具清单契约（2026-11-25）：catalog ≡ 真实注册 ≡ README 工具表 ──
 // 为什么：对外呈现里的"N 个工具"曾经三处各写一遍（README 正文、表格、banner 位图），漂了两次
 // （7→9 时图没改；加 wsl_grep/glob 时补了表、wsl_doctor 却一直没进表）。现在三者必须同时成立。
-const { HOST_TOOLS, PRESET_TOOLS } = await import(pathToFileURL(join(ROOT, "src/tool-catalog.ts")).href);
-const catalogNames = new Set([...HOST_TOOLS, ...PRESET_TOOLS].map((t: { name: string }) => t.name));
+const { HOST_TOOLS } = await import(pathToFileURL(join(ROOT, "src/tool-catalog.ts")).href);
+const catalogNames = new Set(HOST_TOOLS.map((t: { name: string }) => t.name));
 
 const registered = new Set<string>();
 for (const file of readdirSync(join(ROOT, "src")).filter((f) => f.endsWith(".ts"))) {
   const code = readFileSync(join(ROOT, "src", file), "utf8");
-  for (const m of code.matchAll(/tools\.register\(\{\s*\n?\s*name:\s*'([a-z_]+)'/g)) registered.add(m[1]);
+  for (const m of code.matchAll(/tools\.register\(\{[^}]*?name:\s*'([a-z_]+)'/g)) registered.add(m[1]);
 }
 const missingInCatalog = [...registered].filter((n) => !catalogNames.has(n));
 const missingInCode = [...catalogNames].filter((n) => !registered.has(n));

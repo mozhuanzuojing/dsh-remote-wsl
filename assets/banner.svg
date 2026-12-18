@@ -32,14 +32,14 @@
 <text x="360" y="492" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="21" fill="#D7E3EC" text-anchor="middle">跨宿主重连</text>
 <rect x="460" y="462" width="196" height="46" rx="23" ry="23" fill="#0B1423" stroke="#26405A" stroke-width="1.2"/>
 <text x="558" y="492" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="21" fill="#D7E3EC" text-anchor="middle">远程资源管理器</text>
-<text x="112" y="556" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="18" fill="#5E697D" >Windows 11 · WSL2 · DSH 0.3.0-rc.2 · 面板中英双语</text>
+<text x="112" y="556" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="18" fill="#5E697D" >Windows 11 · WSL2 · DSH 0.3.0-rc.3 · 面板中英双语</text>
 <text x="112" y="664" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="22" fill="#57B6D8" >关掉客户端 ≠ 会话结束</text>
-<text x="470" y="664" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="20" fill="#7C8CA0" >10 个工具 · 常驻守护 · 版本对齐</text>
+<text x="470" y="664" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="20" fill="#7C8CA0" >11 个工具 · 常驻守护 · 版本对齐</text>
 <rect x="1210" y="116" width="352" height="142" rx="12" ry="12" fill="#061A2B" stroke="#1E4460" stroke-width="1.2"/>
 <rect x="1210" y="116" width="3" height="142" fill="#3FBFE8" />
 <circle cx="1228" cy="150" r="4.2" fill="#43C6EE"/>
 <text x="1244" y="156" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="14" fill="#7FC4DE" letter-spacing="2.2">WINDOWS · DSH HOST</text>
-<text x="1228" y="202" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="26" fill="#E8F1FA" font-weight="700">面板 / 十个工具</text>
+<text x="1228" y="202" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="26" fill="#E8F1FA" font-weight="700">面板 / 十一个工具</text>
 <text x="1228" y="232" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="15" fill="#7E93A6" >wsL.exe · 短命命令 · token 握手</text>
 <rect x="1640" y="116" width="352" height="142" rx="12" ry="12" fill="#061A2B" stroke="#1E4460" stroke-width="1.2"/>
 <rect x="1640" y="116" width="3" height="142" fill="#3FBFE8" />

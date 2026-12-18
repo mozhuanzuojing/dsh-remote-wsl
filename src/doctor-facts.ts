@@ -69,7 +69,7 @@ export interface DoctorFactProbes {
   /** 读发行版 `/proc/meminfo`（默认走 UNC，读不到返回 null）。 */
   readMeminfo?: (distro: string) => string | null;
   /** 探测发行版里的 bubblewrap（默认走 UNC 看常见路径，不执行命令、不启动发行版）。 */
-  readBwrap?: (distro: string) => { present: boolean; searched: string[] } | null;
+  readBwrap?: (distro: string, home?: string) => { present: boolean; searched: string[] } | null;
   targetProblem?: (cfg: any) => string | null;
   configWarnings?: (cfg: any) => string[];
 }
@@ -86,22 +86,31 @@ export function readMeminfoViaUnc(distro: string): string | null {
 /** bubblewrap 常见安装位置（Debian/Ubuntu 的 apt 包装到 /usr/bin；/bin 是合并 usr 的兼容路径）。 */
 export const BWRAP_COMMON_PATHS = ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'];
 
+/** 查找路径：常见系统路径 + 用户本地安装（不需要 sudo；exec-host 启动 PATH 会前置 ~/.local/bin）。 */
+export function bwrapSearchPaths(home?: string) {
+  const searched = [...BWRAP_COMMON_PATHS];
+  const h = typeof home === 'string' ? home.trim().replace(/\/+$/, '') : '';
+  if (h.startsWith('/')) searched.push(`${h}/.local/bin/bwrap`);
+  return searched;
+}
+
 /**
  * 只读探测 bubblewrap：先确认发行版在跑（UNC 能读到 `/proc/meminfo`），再看常见路径是否存在。
  * 只查文件存在（不执行 `bwrap`、不 spawn wsl.exe）；装在其它路径且 PATH 可见的情况会漏报，
  * 所以 doctor 把它当 warn 而不是 fail（wsl_exec 'command -v bwrap' 才是权威）。
  */
-export function readBwrapViaUnc(distro: string): { present: boolean; searched: string[] } | null {
+export function readBwrapViaUnc(distro: string, home?: string): { present: boolean; searched: string[] } | null {
   try {
     if (!existsSync(unc(distro, '/proc/meminfo'))) return null; // 发行版没在跑/UNC 不可用 ⇒ 不猜
-    for (const p of BWRAP_COMMON_PATHS) {
+    const searched = bwrapSearchPaths(home);
+    for (const p of searched) {
       try {
-        if (existsSync(unc(distro, p))) return { present: true, searched: [...BWRAP_COMMON_PATHS] };
+        if (existsSync(unc(distro, p))) return { present: true, searched };
       } catch {
         /* 单个路径读失败：继续试其它常见路径（全部失败仍按下方的 present:false 报缺） */
       }
     }
-    return { present: false, searched: [...BWRAP_COMMON_PATHS] };
+    return { present: false, searched };
   } catch {
     return null;
   }
@@ -215,7 +224,7 @@ export async function collectDoctorFacts(input: DoctorFactInput, probes: DoctorF
   // bubblewrap：只有启用 execHost 时才需要；只看 UNC 常见路径，读不到/没在跑 → null → skip
   if (!facts.targetIssue && !facts.targetMissing && targetDistro && cfg?.execHost !== false) {
     try {
-      facts.bwrap = p.readBwrap(targetDistro);
+      facts.bwrap = p.readBwrap(targetDistro, typeof cfg?.wslHome === 'string' && cfg.wslHome ? cfg.wslHome : undefined);
     } catch {
       facts.bwrap = null;
     }
