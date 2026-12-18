@@ -108,7 +108,7 @@ DSH 0.3.0-rc.3 的 standard preset 在 `win32` 上禁用 `tool-bash`、只挂 `t
 - **验证**：`test/bwrap-provision.test.ts` 与 `test/host-route.test.ts` 新增单测；真实 WSL 中用临时 `HOME=/tmp/dsh-bwrap-test-home` 跑了同一安装脚本，`apt-get download` 成功、装到临时 `~/.local/bin/bwrap` 并打印 `bubblewrap 0.12.0`；真实 HOME 跑脚本得到 `BWRAP_ALREADY=/home/g/.local/bin/bwrap`。**尚未完成**：重启宿主后通过 UI 调 `wsl_tools({action:"install",tool:"bwrap"})`/`list` 的实际工具结果，以及 WSL 会话里真实 `subagent`/workflow 子会话的 host selection 记录。
 - **未做**：P0 的官方 bash 危险命令 pre-execute 门禁（用户明确选择先不做）；多发行版主机。
 
-## 9. 客户端 UI host-aware（0.15.2 开发中，2026-12-18 三审修复后）
+## 9. 客户端 UI host-aware（0.15.2 已发布，2026-12-18 三审修复后）
 
 - **文件面（右侧栏工作区文件）**：新增 `src/client-host-aware.ts`。官方 `workspaceFiles` 服务只读本地 `ctx.fs`，不读 host 选择。本模块在 Host 侧包装它的 `read/readBytes/stat/list/search/changes`：
   - 对 `workspaceFileScope.sessionId`：live 走 `sessions.get` + `workingDirectory.host(session)`；不在活表的冷会话按官方 `workspaceFileScopeOf` 的做法从 `sessionPersistence.stat(sessionId)` 的 header + `sessionProjections.getProjectionsFromCache(header, ["workingDirectoryHost","workingDirectory"])` 读取 `workingDirectoryHost`。仅当 host id 是本插件 handle 且为 Linux 绝对路径时启用。`resolveRemoteWorkspace` 是可单测的纯查询函数。
