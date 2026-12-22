@@ -1,4 +1,5 @@
 import React from 'react';
+import { createWslSession } from './wsl-session.ts';
 
 		// 官方 UI 原语（经 dsh.client.inject 注入）；不可用则回退原生
 		let UI = (typeof window !== "undefined" && window.__dshRwUI) ? window.__dshRwUI : null;
@@ -96,40 +97,9 @@ function renderHeader(props) {
 								if (cwd === null) return;
 								if (primaryIsSession) {
 									run(`openbrowse:${cwd}`, async (signal) => {
-// 0.15：面板新建会话走官方 exec-host（旧 WSL preset 已移除，不再回落 startSession）：
-// ① addWorkspace 把 UNC 登记为 host 工作区；② explorer.newSession 建标准 preset 会话，
-// 宿主侧通过 toolExecHosts.set 选中 WSL 执行主机并校验目录；③ uiWorkspace.openSession 切主视图。
-const ws = await api.addWorkspace({ path: cwd }, signal);
-const nav = ctx && typeof ctx.get === "function" ? ctx.get("uiWorkspace") : undefined;
-const created = await api.newSession({ path: cwd, workspaceId: ws && ws.ok === true && ws.id ? ws.id : undefined }, signal);
-// 切主视图：openSession 要求该 id 已在客户端会话表里（api-session/added 推送与 HTTP 返回有竞态）
-// ⇒ 短暂重试；仍失败就如实报 opened:false（会话已建好，可从左侧会话列表打开），不假装切过去。
-let opened = false;
-let openError = null;
-if (nav && typeof nav.openSession === "function" && typeof created.sessionId === "string" && created.sessionId.length > 0) {
-for (let attempt = 0; attempt < 4 && !opened; attempt += 1) {
-try {
-await nav.openSession(created.sessionId);
-opened = true;
-} catch (openFailure) {
-openError = openFailure;
-if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1)));
-}
-}
-}
-return {
-ok: true,
-sessionId: created.sessionId,
-workspaceId: typeof created.workspaceId === "string" ? created.workspaceId : ws && ws.id ? ws.id : null,
-cwd: typeof created.cwd === "string" && created.cwd.length ? created.cwd : ws && ws.uncPath ? ws.uncPath : cwd,
-hostRequested: typeof created.hostRequested === "string" ? created.hostRequested : null,
-hostApplied: created.hostApplied === true,
-host: typeof created.host === "string" ? created.host : null,
-hostCwd: typeof created.hostCwd === "string" ? created.hostCwd : null,
-opened,
-openError: openError === null ? null : String(openError && openError.message ? openError.message : openError),
-};
-}, { describe: (result) => newSessionNote(t, result), refresh: true });
+										// 0.15：走官方 exec-host 的完整链路与重试口径统一在 wsl-session.ts。
+										return createWslSession({ ctx, api, path: cwd, signal });
+									}, { describe: (result) => newSessionNote(t, result), refresh: true });
 									return;
 								}
 								run(`a1:${cwd}`, (signal) => api.addWorkspace({ path: cwd }, signal), {

@@ -5,6 +5,7 @@ declare const exports: any;
 declare const module: any;
 declare const process: any;
 declare module 'react';
+declare module 'react-dom';
 
 interface Window {
   __dshRwUI?: any;
