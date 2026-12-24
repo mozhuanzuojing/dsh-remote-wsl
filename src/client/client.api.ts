@@ -25,11 +25,14 @@
 		 * 远超读动作的 9s。用读超时会把重探判成"超时失败"⇒ 面板自愈永远失败。给 30s 覆盖最坏情形 + 余量。
 		 */
 		const REDETECT_TIMEOUT_MS = 30000;
+		/** `explorer.listHostDir`：宿主最多等 WSL 启动/扫描 20s；客户端留 5s 余量，不能先用 9s 读超时把慢 WSL 判死。 */
+		const LIST_HOST_DIR_TIMEOUT_MS = 25000;
 
 		/** 方法名 → 请求预算（缺省 `REQUEST_TIMEOUT_MS`）。新增长耗时动作时在这里点名，不要动全局值。 */
 		const TIMEOUT_BY_METHOD = Object.freeze({
 			"explorer.daemon": DAEMON_TIMEOUT_MS,
 			"explorer.redetect": REDETECT_TIMEOUT_MS,
+			"explorer.listHostDir": LIST_HOST_DIR_TIMEOUT_MS,
 		});
 
 		/** 取某方法的请求预算（导出以便单测锁死"daemon ≠ 读动作"这条约束）。 */
@@ -53,6 +56,7 @@
 			daemon: "explorer.daemon",
 			fixPin: "explorer.fixPin",
 			listDir: "explorer.listDir",
+			listHostDir: "explorer.listHostDir",
 			addWorkspace: "explorer.addWorkspace",
 			newSession: "explorer.newSession",
 			openExternal: "explorer.openExternal",
@@ -367,8 +371,8 @@
 				/**
 				 * 在 WSL 目录建一个标准 DSH 会话并选中 WSL 执行主机；返回
 				 * `{ ok, sessionId, cwd, hostRequested, hostApplied, host, hostDisplayName, hostCwd }`。
-				 * `hostApplied === true` 是宿主调官方 `toolExecHosts.set` 成功的**事实**字段；
-				 * 没有 `toolExecHosts` / 主机未注册 / set 失败时宿主直接报错，不返回成功。
+			 * `hostApplied === true` 是宿主调官方 `execHostPolicy.setAllowedHosts` + `setCurrentHost` 成功的**事实**字段；
+			 * 没有 `execHostPolicy` / 主机未注册 / setCurrentHost 失败时宿主直接报错，不返回成功。
 				 * 与 openSession 的区别：openSession 只碰 WSL 侧守护，不产生 DSH 会话。
 				 *
 				 * `workspaceId` 可选：已用 `addWorkspace` 登记过该目录时传它 ⇒ host `create({workspaceId})`
@@ -435,6 +439,14 @@
 					const path = requireString(input && input.path, "path", t);
 					return call(METHODS.listDir, { path }, options);
 				},
+				/**
+				 * 列一层 WSL 目录（主机工作台目录选择器）：宿主直接在目标 WSL 里用 Node 只读列目录，不依赖常驻守护或 execHosts 服务。
+				 * 返回官方 `DirectoryBrowserListing`：`{ path, home, crumbs, entries:[{name,path,hidden}], truncated }`。
+				 */
+				listHostDir(input, options) {
+					const path = requireString(input && input.path, "path", t);
+					return call(METHODS.listHostDir, { path }, options);
+				},
 				/** 在 Windows 侧打开 WSL 文件/目录（VS Code Remote-WSL 或资源管理器）。 */
 				openExternal(input: any, options: any) {
 					const path = requireString(input && input.path, "path", t);
@@ -470,6 +482,7 @@
 		export { REQUEST_TIMEOUT_MS };
 		export { DAEMON_TIMEOUT_MS };
 		export { REDETECT_TIMEOUT_MS };
+		export { LIST_HOST_DIR_TIMEOUT_MS };
 		export { timeoutForMethod };
 		export { isDaemonDownError };
 		export { isTargetResolutionError };

@@ -477,11 +477,11 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 						// 否则 createPanel 内部的就绪断言会抛（宁可显式失败，也不做一个"少功能的面板"）。
 						const whenReady = panelModule && typeof panelModule.whenReady === "function" ? panelModule.whenReady : null;
 						return Promise.resolve(whenReady === null ? undefined : whenReady()).then(() => {
-							const surfaces = createHostSurfaces(ctx, api, i18n);
+							// 唯一主入口：工作台内分页里有旧资源管理器能力；会话头部 chip 另开同一工作台的弹层。
+							const surfaces = createHostSurfaces(ctx, api, i18n, { Explorer: createPanel(ctx, api, i18n) });
 							return {
 								api,
 								i18n,
-								Panel: createPanel(ctx, api, i18n),
 								Icon: createIcon(ctx),
 								HostCenter: surfaces.HostCenter,
 								HostChip: surfaces.HostChip,
@@ -497,7 +497,7 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 		 * @param ctx - client 受限 cordis 上下文（`slots` 服务由 ui-renderer 提供）。
 		 */
 		function apply(ctx) {
-			const boot: any = { ready: false, error: null, Panel: null, Icon: null, HostCenter: null, HostChip: null, i18n: null };
+			const boot: any = { ready: false, error: null, Icon: null, HostCenter: null, HostChip: null, i18n: null };
 			/**
 			 * 字典就绪前/未就绪时的翻译：**绝不把键名当文案显示**。
 			 * 只有 rail 名需要提前可用（侧栏可能在 chunk 就绪前就请求标签）。
@@ -513,7 +513,6 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 				(product) => {
 					boot.api = product.api;
 					boot.i18n = product.i18n;
-					boot.Panel = product.Panel;
 					boot.Icon = product.Icon;
 					boot.HostCenter = product.HostCenter;
 					boot.HostChip = product.HostChip;
@@ -553,32 +552,8 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 				return React.createElement(current.Icon, props);
 			}
 
-			function PanelSlot() {
-				const current = useBoot();
-				if (current.error !== null) {
-					return React.createElement(
-						"section",
-						{ className: "dsh-rw-root", "data-dsh-remote-wsl": "panel" },
-						React.createElement(
-							"div",
-							{ className: "dsh-rw-error", role: "alert" },
-							React.createElement("div", { className: "dsh-rw-error-title" }, tr("chunk.panelFailed")),
-							React.createElement("div", { className: "dsh-rw-error-body" }, current.error.message),
-						),
-					);
-				}
-				if (current.Panel === null) {
-					return React.createElement(
-						"section",
-						{ className: "dsh-rw-root", "data-dsh-remote-wsl": "panel" },
-						React.createElement("div", { className: "dsh-rw-hint" }, tr("chunk.panelLoading")),
-					);
-				}
-				return React.createElement(current.Panel, {});
-			}
-
 			/** 新主机工作台：整页 / 主面板槽位。 */
-			function HostCenterSlot() {
+			function HostCenterSlot(props) {
 				const current = useBoot();
 				if (current.error !== null) {
 					return React.createElement(
@@ -601,7 +576,7 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 						React.createElement("div", { className: "dsh-rw-hc-inner" }, React.createElement("div", { className: "dsh-rw-hc-loading", role: "status" }, tr("chunk.panelLoading"))),
 					);
 				}
-				return React.createElement(current.HostCenter, {});
+				return React.createElement(current.HostCenter, props);
 			}
 
 			/** 会话头主机上下文 chip：启动失败时静默缺省，不把头部布局打坏。 */
@@ -632,42 +607,6 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 				);
 			};
 
-			// 顶部「会话 View」标签：WSL 主机工作台；旧资源管理器保留为独立视图，避免丢掉既有文件/工作区能力。
-			// 与 rail 同理，等字典就绪后再注册——冷加载时标签栏会先请求 label。
-			let viewRegistered = false;
-			const registerView = () => {
-				if (viewRegistered) return;
-				viewRegistered = true;
-				ctx.slots.inject("conversation.view", () =>
-					ctx.slots.register(
-						{
-							name: "conversation.view",
-							id: PANEL_ID,
-							order: 50,
-							label: () => tr("view.title"),
-						},
-						HostCenterSlot,
-					),
-				);
-			};
-
-			let explorerViewRegistered = false;
-			const registerExplorerView = () => {
-				if (explorerViewRegistered) return;
-				explorerViewRegistered = true;
-				ctx.slots.inject("conversation.view", () =>
-					ctx.slots.register(
-						{
-							name: "conversation.view",
-							id: "remote-wsl-explorer",
-							order: 60,
-							label: () => tr("view.explorerTitle"),
-						},
-						PanelSlot,
-					),
-				);
-			};
-
 			ctx.slots.inject("main", () =>
 				ctx.slots.register(
 					{
@@ -688,9 +627,26 @@ const __chunkModules = { "client.api.js": __apiMod, "client.i18n.js": __i18nMod,
 					HostChipSlot,
 				),
 			);
+			// 会话内只保留一个统一的 WSL 标签：它和侧栏 Remote-WSL 渲染同一个 HostCenter 工作台
+			// （页内再分「主机总览 / 文件与工作区」）。原来并列的「WSL 资源管理器」标签不再注册。
+			let viewRegistered = false;
+			const registerView = () => {
+				if (viewRegistered) return;
+				viewRegistered = true;
+				ctx.slots.inject("conversation.view", () =>
+					ctx.slots.register(
+						{
+							name: "conversation.view",
+							id: PANEL_ID,
+							order: 50,
+							label: () => tr("view.title"),
+						},
+						HostCenterSlot,
+					),
+				);
+			};
 			bootSettled.then(registerList, registerList);
 			bootSettled.then(registerView, registerView);
-			bootSettled.then(registerExplorerView, registerExplorerView);
 		}
 
 		export { PANEL_ID };

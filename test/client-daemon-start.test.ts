@@ -19,6 +19,7 @@ import {
   DAEMON_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
   REDETECT_TIMEOUT_MS,
+  LIST_HOST_DIR_TIMEOUT_MS,
   timeoutForMethod,
   isDaemonDownError,
   isTargetResolutionError,
@@ -30,6 +31,8 @@ test('守护动作有独立预算：daemon ≫ 读动作，且读动作仍是 9s
   assert.equal(REQUEST_TIMEOUT_MS, 9000);
   assert.equal(timeoutForMethod('explorer.snapshot'), 9000);
   assert.equal(timeoutForMethod('explorer.listDir'), 9000);
+  assert.equal(timeoutForMethod('explorer.listHostDir'), LIST_HOST_DIR_TIMEOUT_MS);
+  assert.ok(LIST_HOST_DIR_TIMEOUT_MS >= 20000, `listHostDir 必须覆盖宿主扫目录上限（当前 ${LIST_HOST_DIR_TIMEOUT_MS}）`);
   assert.equal(timeoutForMethod('explorer.daemon'), DAEMON_TIMEOUT_MS);
   assert.ok(DAEMON_TIMEOUT_MS >= 45000 + 20000, `daemon 预算必须覆盖 启动锁45s+启动20s，实际 ${DAEMON_TIMEOUT_MS}`);
 });

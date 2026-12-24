@@ -289,7 +289,7 @@ test('installExecHostWsl：向 ctx.execHosts 注册 wsl-<distro>，卸载时调�
     },
     effect(factory) { effects.push(factory); },
   };
-  const fakeCtx = { inject(names, cb) { assert.deepEqual(names, ['execHosts', 'subprocess']); cb(fakeChild); } };
+  const fakeCtx = { inject(names, cb) { assert.deepEqual(names, ['execHosts']); cb(fakeChild); } };
   const cfg = { distro: 'Debian', wslHome: '/home/g', execHost: true, execHostHandle: '', execHostDisplayName: '', execHostNode: '', execHostRipgrep: '' };
   installExecHostWsl(fakeCtx, cfg, { log: (line) => logs.push(line) });
   assert.equal(registered.length, 1);
@@ -313,4 +313,43 @@ test('installExecHostWsl：向 ctx.execHosts 注册 wsl-<distro>，卸载时调�
   let injected = 0;
   installExecHostWsl({ inject() { injected += 1; } }, { ...cfg, execHost: false }, { log: () => {} });
   assert.equal(injected, 0);
+});
+
+test('installExecHostWsl：subprocess 稍后就绪时，第二次注入仍能完成注册（不因服务时序静默跳过）', () => {
+  if (process.platform !== 'win32') return;
+  const logs = [];
+  const registered = [];
+  const pendingInjects = new Map();
+  const ctx = {
+    inject(names, cb) {
+      pendingInjects.set(names.join(','), cb);
+    },
+  };
+  const execHosts = {
+    handle: (value) => `brand:${value}`,
+    register(info, transport) {
+      registered.push({ info, transport });
+      return () => {};
+    },
+  };
+  const hostChild = {
+    get(key) { return key === 'execHosts' ? execHosts : undefined; }, // 此刻还没有 subprocess
+    effect() {},
+  };
+  const subChild = {
+    get(key) {
+      return key === 'subprocess' ? { resolveExecutable: async () => 'wsl.exe', spawn() { throw new Error('not used'); } } : undefined;
+    },
+  };
+  const cfg = { distro: 'Debian', wslHome: '/home/g', execHost: true, execHostHandle: '', execHostDisplayName: '', execHostNode: '', execHostRipgrep: '' };
+  installExecHostWsl(ctx, cfg, { log: (line) => logs.push(line) });
+  assert.deepEqual([...pendingInjects.keys()], ['execHosts']);
+  pendingInjects.get('execHosts')(hostChild);
+  assert.equal(registered.length, 0, '还没拿到 subprocess 时不应先注册半成品');
+  assert.ok(logs.some((l) => /等待 subprocess/.test(l)));
+  assert.deepEqual([...pendingInjects.keys()], ['execHosts', 'subprocess']);
+  pendingInjects.get('subprocess')(subChild);
+  assert.equal(registered.length, 1, 'subprocess 就绪后应完成注册');
+  assert.equal(registered[0].info.handle, 'brand:wsl-Debian');
+  assert.ok(logs.some((l) => /已注册.*wsl-Debian/.test(l)));
 });

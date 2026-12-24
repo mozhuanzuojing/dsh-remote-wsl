@@ -105,10 +105,10 @@ test('applyOfficialBash：win32 成功挂官方模块、装 local guard、注入
     getContextOrder: () => 500,
     context: (c) => { contexts.push(c); return () => {}; },
   };
-  const hosts = { selectionOf: () => ({ host: 'wsl-debian', cwd: '/home/g/project' }) };
+  const policy = { currentHost: () => ({ kind: 'exec-host', id: 'wsl-debian', cwd: '/home/g/project' }) };
   const child = {
-    tools, systemPrompt: sp, toolExecHosts: hosts,
-    get: (k) => ({ tools, systemPrompt: sp, toolExecHosts: hosts }[k]),
+    tools, systemPrompt: sp, execHostPolicy: policy,
+    get: (k) => ({ tools, systemPrompt: sp, execHostPolicy: policy }[k]),
   };
   injectedCb(child);
   assert.equal(applied.length, 1);

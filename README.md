@@ -10,11 +10,11 @@
 [![downloads](https://img.shields.io/npm/dm/dsh-remote-wsl)](https://www.npmjs.com/package/dsh-remote-wsl)
 [![node](https://img.shields.io/badge/node-%E2%89%A524.22.3-339933)](https://nodejs.org)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.3.0--alpha.1-6f42c1)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
+[![DSH](https://img.shields.io/badge/DSH-0.4.0--alpha.1-6f42c1)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![WSL](https://img.shields.io/badge/WSL-2-0db7ed)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 [![platform](https://img.shields.io/badge/platform-Windows%2011-0078D6)](https://github.com/mozhuanzuojing/dsh-remote-wsl)
 
-当前版本 **0.16.0**（已打本地 tag `v0.16.0`，尚未推送到远端 / npm；只保留官方 exec-host 一条 WSL 执行路径） · 开发依据 DSH **0.3.0-rc.3** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
+当前版本 **0.17.0**（已打本地 tag `v0.17.0`，尚未推送到远端 / npm；只保留官方 exec-host 一条 WSL 执行路径） · 开发依据 DSH **0.4.0-alpha.1** · Windows 11 + WSL2 实测 | 面板中英双语 | 只支持 WSL2 | 支持 npm 安装（0.12.0+）或 `link:` 装进 profile
 
 <img width="1280" height="900" alt="WSL 工作区面板：WSL 目标、目录浏览、守护与代理状态" src="assets/screenshot-panel.webp">
 
@@ -60,27 +60,27 @@ flowchart LR
 - **会话结束只有三种方式**：显式 `wsl_daemon action=stop`（`restart` 也会先结束）；空闲 `daemonIdleMs`（默认 30 分钟）回收；守护或运行时死亡。守护在无 key 且无客户端持续 `daemonLingerMs`（默认 10 分钟）后自退，有会话时不会触发。
 - **同 key 串行**：并发 prompt 在守护里 FIFO；超过 `daemonQueueLimit`（默认 4）明确拒绝，不静默排队——上游 SDK 没有 cancel。
 - **十一个工具**：诊断、一次性命令、常驻 agent、守护生命周期、远程 UI、版本对齐、路径互转、WSL 内 grep/glob 与 Rust 工具安装，详见下方表格。
-- **主机工作台（新 UI，2026-12-22 本地落地）**：把「主机」放在会话前面，而不是再造一个资源管理器。
+- **主机工作台（2026-12-22 本地落地，2026-12-23 入口收敛）**：入口各司其职——会话头主机 chip 负责「这一轮跑在哪」；侧栏 `Remote-WSL` 是整台主机与工作区的全局主入口；会话顶部只保留**一个**统一的 `WSL` 标签，直达同一个工作台（页内再分「主机总览 / 文件与工作区」），不再有并列的第二个「WSL 资源管理器」标签。
   - **会话头主机 chip**：`conversation.session.header.actions` 里的 `本机` / `WSL · <distro>` chip 只读官方 `workingDirectory` / `workingDirectoryHost` projection；点击打开 portal 弹层，Esc / 遮罩 / 关闭按钮可关，焦点交还 chip。非 WSL 的远程主机不冒充 WSL。
-  - **主机整页视图**：`WSL 主机`（`conversation.view` id `remote-wsl`，order 50；`main` 和侧栏 `Remote-WSL` 入口同源）读取真实 `explorer.snapshot`：分层展示执行主机、常驻守护、环境对齐与只读诊断。停止/重启常驻守护先弹确认层并写明将影响多少活跃常驻会话；未知数量显示未知，不写成 0。
-  - **旧能力保留**：原 WSL 文件/目录/工作区面板保留为独立视图 `WSL 资源管理器`（id `remote-wsl-explorer`，order 60），既有文件表、工作区与新建会话链路不删除。
-  - **数据边界**：新 UI 不新增 host 路由，只用既有 `explorer.snapshot / daemon / diagnose / addWorkspace / newSession / redetect`；`host-model.ts` 是纯口径，`test/host-center.test.ts` 锁住 local/WSL/other、缺字段不伪造在线、未知会话数≠0，以及守护动作 `ok:false` 不当成功。`wsl-session.ts` 统一新旧两个入口的新建会话编排，`test/wsl-session.test.ts` 覆盖登记→建会话→打开（含重试、hostApplied=false 与 API 抛错）。
-- **WSL 资源管理器**：左侧栏「插件」下的 `Remote-WSL` 入口先进入主机工作台；旧资源管理器在会话 View 的 `WSL 资源管理器` 标签。
-  - **入口位置（2026-11-18，2026-12-22 更新）**：已移除左下角 footer 的 `WSL` 按钮（及其「添加 WSL 工作区」弹窗）；主机工作台注册为 `conversation.view`（`remote-wsl`，order 50）和 `main` 槽；旧面板另注册 `conversation.view`（`remote-wsl-explorer`，order 60）。添加工作区仍用资源管理器的「添加为 WSL 工作区」把当前浏览目录登记为工作区。
+  - **唯一主入口**：侧栏 `Remote-WSL`（`sidebar.panellist` id `remote-wsl` + `main` key `remote-wsl` 这一对）。整页工作台内分两个分页：**主机总览**读取真实 `explorer.snapshot`，分层展示执行主机、常驻守护、环境对齐与只读诊断（停止/重启常驻守护先弹确认层并写明将影响多少活跃常驻会话；未知数量显示未知，不写成 0）；**文件与工作区**承载原资源管理器的文件表、目录浏览、注册工作区与新建会话链路，能力不丢。会话头部 chip 打开的是同一工作台的弹层（只有主机总览）；会话内顶部的唯一 `WSL` 标签（`conversation.view` id `remote-wsl`，order 50）也渲染同一个工作台。
+  - **数据边界**：新 UI 只用既有 `explorer.snapshot / daemon / diagnose / addWorkspace / newSession / redetect`，并新增只读 `explorer.listHostDir`（宿主经 `wsl.exe -d <distro> --exec bash -c …` 的独立 argv 在目标 WSL 内运行只读 Node 扫描并返回 `DirectoryBrowserListing`；不写临时脚本，不依赖 `wsl_agent` 常驻守护，也不依赖 `execHosts` 服务；符号链接目录按 `stat` 识别，超过 1000 项截断并如实标记 `truncated`；客户端超时 25s > 宿主 20s，并用 AbortSignal 取消子进程）；`host-model.ts` 是纯口径，`test/host-center.test.ts` 锁住 local/WSL/other、缺字段不伪造在线、未知会话数≠0，以及守护动作 `ok:false` 不当成功。`wsl-session.ts` 统一主机总览与文件与工作区分页的新建会话编排，`test/wsl-session.test.ts` 覆盖登记→建会话→打开（含重试、hostApplied=false 与 API 抛错）；`test/entry-consolidation.test.ts` 锁住「只有一个侧栏主入口 + chip」与「旧资源管理器能力仍在工作台分页里」。
+  - **组件选择原则**：目录选择优先用官方 `directory.browser.dialog` Component Factory（`renderFactorySlot('directory.browser.dialog', …)`），不自造目录弹层，不重做官方已有的 Miller 分栏/路径编辑/隐藏项/加载态；其他交互同样先查并复用官方 DSH 组件，官方能力确实缺失才做最小补充。宿主服务通过 `ctx.inject` 子注入持有引用，不在未声明时直接 `ctx.get`。
+- **文件与工作区（原 WSL 资源管理器）**：左侧栏「插件」下的 `Remote-WSL` 入口进入主机工作台后，切到页内「文件与工作区」分页。原文件表、目录浏览、注册工作区与新建会话能力全部保留。
+  - **入口位置（2026-11-18，2026-12-23 更新）**：已移除左下角 footer 的 `WSL` 按钮（及其「添加 WSL 工作区」弹窗）；插件注册面为 `sidebar.panellist`（id `remote-wsl`）+ `main`（key `remote-wsl`）一对、会话头主机 chip（`conversation.session.header.actions`），以及 `conversation.view` 的唯一一个统一 `WSL` 标签（id `remote-wsl`，order 50；原来并列的 `WSL 主机` 与 `WSL 资源管理器` 两个标签合并成一个，避免会话顶栏出现多个 WSL 入口）。旧资源管理器作为工作台内「文件与工作区」分页由 `createHostSurfaces(..., { Explorer })` 注入。添加工作区仍用该分页的「添加为 WSL 工作区」把当前浏览目录登记为工作区。
   - **紧凑文件表（2026-10-30）**：文件行显示名称、大小、修改时间（目录不显示大小）；窄态隐藏时间列；单发行版时隐藏重复的 WSL 目标大卡，减少顶部噪声。
   - **WSL 目标**：发行版列表（状态点 + 默认/当前徽标 + WSL 版本），点行内「切换」换目标；切换只影响本面板的请求，不改插件配置。WSL1 行标「仅支持 WSL2」，面板的 host 方法会拒绝。
   - **目录浏览**：路径框 / 面包屑 / Home / 最近目录，支持隐藏文件与筛选。
   - **守护状态**：头部药丸显示运行态，悬停提示里带 pid/版本/槽位；未运行时可直接点起。底栏显示会话数、更新时间和漂移。
   - **代理三态徽标**：可达 / 不可达（带 `host:port`）/ 未探测。数据取自既有 `snapshot.proxy`，不新增请求。
-  - **在此目录新建会话**：浏览到配置 `cwd` 以外的目录时，主按钮是它——建一个真 DSH 会话（会话出现在左侧列表）；在配置 `cwd` 内主按钮是「添加为 WSL 工作区」。**0.15 起改走官方 exec-host**：主流程 `addWorkspace → host explorer.newSession（建标准会话）→ toolExecHosts.set(host, cwd) → uiWorkspace.openSession`，返回 `hostApplied` / `host` / `hostCwd` 事实；没有 `toolExecHosts` 或主机未注册时明确报错，不再回落旧 WSL preset。
+  - **在此目录新建会话**：浏览到配置 `cwd` 以外的目录时，主按钮是它——建一个真 DSH 会话（会话出现在左侧列表）；在配置 `cwd` 内主按钮是「添加为 WSL 工作区」。**0.15 起改走官方 exec-host**：主流程 `addWorkspace → host explorer.newSession（建标准会话）→ execHostPolicy.setAllowedHosts(session,[host]) → execHostPolicy.setCurrentHost(agent,host) → uiWorkspace.openSession`，返回 `hostApplied` / `host` / `hostCwd` 事实；没有 `execHostPolicy` 或主机未注册时明确报错，不再回落旧 WSL preset。
   - **打开文件/目录**：文件行新增「打开」，通过 `explorer.openExternal` 在 VS Code 中打开；目录用 `--folder-uri`、文件用 `--file-uri`，URI 是 `vscode-remote://wsl+<distro><linuxPath>`（无 VS Code CLI 时给可操作错误；资源管理器候选 `\\wsl.localhost\...` / `\\wsl$\...` 由 host 侧 helper 生成）。
-  - **添加为 WSL 工作区**：把目录登记成 UNC 工作区；打开该工作区的新会话时 `autoHost` 会自动选 WSL 执行主机（`toolExecHosts.set`），官方文件/搜索/bash 在 WSL 内执行。
+  - **添加为 WSL 工作区**：把目录登记成 UNC 工作区；打开该工作区的新会话时 `autoHost` 会自动选 WSL 执行主机（`execHostPolicy.setAllowedHosts` + `setCurrentHost`），官方文件/搜索/bash 在 WSL 内执行。
   - **远端会话卡**：列出 `cwd + sessionId 前 8 位`、轮次与空闲时间，可复制完整 sessionId。
   - **窄态与双语**：320 / 360 / 376 / 416 / 420 / 480 / 1280 七档实测无横向溢出；窄态下快捷目录 chips 保持完整并横向滚动（不压字）；中文 / English 跟随宿主语言。
 - **WSL 执行主机（唯一执行路径，0.15 起）**：
-  - 根插件把本发行版注册进 DSH 官方 `ctx.execHosts`（`execHost: true` 默认；需要宿主启用 `@deepseek-ai/dsh-client-ui-exec-host` bundle，DSH ≥ 0.3.0-rc.3）。handle 默认 `wsl-<distro>`，显示名默认 `WSL · <distro>`。
+  - 根插件把本发行版注册进 DSH 官方 `ctx.execHosts`（`execHost: true` 默认；需要宿主启用 `@deepseek-ai/dsh-client-ui-exec-host` bundle，DSH ≥ 0.4.0-alpha.1）。handle 默认 `wsl-<distro>`，显示名默认 `WSL · <distro>`。
   - 新建会话选 `WSL · <distro>` 后，官方 `read` / `write` / `edit` / `apply_patch` / `grep` / `glob` / `bash` 全部在 WSL 内执行：文件规则、围栏、搜索、bash 回收复用官方实现。**旧 WSL preset、自研 fs/shell/search provider、fs-unc-bridge 与 world-route 已删除**，不再有第二个执行世界。
-  - **自动选主机**：`toolExecHosts` 可用时，启动空白 UNC 会话（`agent/created` source=startup、尚未选主机/预设）由 `src/host-route.ts` 调用官方 `toolExecHosts.set`；面板「在此目录新建会话」在创建标准会话后同样调用它。`autoHost: false` 可关；失败只记 stderr，可手动选主机。
+  - **自动选主机**：`execHostPolicy` 可用时，启动空白 UNC 会话（`agent/created` source=startup、尚未选主机/预设）由 `src/host-route.ts` 调用官方 `execHostPolicy.setAllowedHosts` + `setCurrentHost`；面板「在此目录新建会话」在创建标准会话后同样调用它们。`autoHost: false` 可关；失败只记日志，可手动选主机。
   - **插件工具仍可用**：十个根工具全部带 `host: 'independent'`，在 WSL 主机会话中仍可调用（它们走 Windows 侧 wsl.exe / 常驻守护，不是第二套文件工具）。
   - **V8 relay**：Desktop 宿主是 Electron Node 24.22.3（V8 15.2-electron），WSL 标准 Node 26.13.1 是 V8 14.6，官方 `node:v8` 协议帧互相读不了（标准 Node 24↔26 没事；官方 SSH provider 在 Desktop 同理会撞上）。`src/exec-host-wsl-relay.ts` 把每帧的值转成带类型标签 JSON，两端各自用本机 V8 重新序列化；官方 `daemon.js` 与 registry 原样使用。细节见 [docs/2026-12-17-exec-host-wsl.md](docs/2026-12-17-exec-host-wsl.md)。
 - **边界**：大结果仍受 exec-host 的 `FS_TOO_LARGE` / 单块 `streamText` 限制；WSL 无 `bwrap` 时受限 `bash` 会 `SANDBOX_UNAVAILABLE`（文件读写/围栏不受影响）；`wsl_doctor` 有只读的 bubblewrap 检查与安装命令。`wsl_exec` 仍受插件危险命令门禁保护；**官方 `bash` 的权限由官方 sandbox / 宿主审批策略管，旧 `wsl-command-policy` 不再挂到它**。客户端文件树/预览/搜索/刷新、终端、workspaceChanges 的 git 快照/比较与文件工具 whole-file capture 已跟随 WSL 主机（见下）；拖拽/附件/原生打开仍按宿主/插件既有桥；`wsl_open_ui` 不是把桌面壳改成远端连接。
@@ -283,8 +283,8 @@ wsl -d $distro --exec bash -lc 'echo $HOME'
 | `webPort` | `3082` | `wsl_open_ui` 在 WSL 里起的 web 端口 |
 | `proxyPort` | `9910` | 宿主代理探测端口 |
 | `dshVersion` | `''` | 空 = 跟随桌面；也可钉死某个版本 |
-| `execHost` | `true` | 是否把本发行版注册为 DSH 官方执行主机（需要宿主启用 exec-host bundle + `ctx.execHosts`；DSH ≥ 0.3.0-rc.3 实测）。这是唯一 WSL 执行路径；`false` = 明确关闭 WSL 执行（没有旧路线可回退） |
-| `autoHost` | `true` | 启动空白 UNC 会话自动 `toolExecHosts.set` 选 WSL 主机（`false` 只保留手动选择或面板建会话） |
+| `execHost` | `true` | 是否把本发行版注册为 DSH 官方执行主机（需要宿主启用 exec-host bundle + `ctx.execHosts`；DSH ≥ 0.4.0-alpha.1 实测）。这是唯一 WSL 执行路径；`false` = 明确关闭 WSL 执行（没有旧路线可回退） |
+| `autoHost` | `true` | 启动空白 UNC 会话自动用 `execHostPolicy` 选 WSL 主机（`false` 只保留手动选择或面板建会话） |
 | `execHostHandle` / `execHostDisplayName` | 空 | 主机标识 / 选择器显示名；空 = `wsl-<distro>` / `WSL · <distro>`。handle 与其他提供方冲突时只记 startup.log，不冒泡 |
 | `execHostNode` | 空 | WSL 侧 node 命令或绝对路径；空 = 在补了 `~/.local/bin` 与 mise shims 的 PATH 上解析 `node` |
 | `execHostRipgrep` | 空 | WSL 侧 ripgrep 绝对路径；空 = 先 `~/.local/bin/rg`，再 PATH 上的 POSIX `rg`。找不到时 grep/glob 在主机上明确失败 |
@@ -336,8 +336,8 @@ wsl -d $distro --exec bash -lc 'echo $HOME'
 
 新建会话后，在输入框右侧的主机选择器选 **`WSL · <distro>`**（handle `wsl-<distro>`），再选一个发行版内目录（如 `/home/you/project`）。此后该会话的官方 `read` / `write` / `edit` / `apply_patch` / `grep` / `glob` / `bash` 都在 WSL 内执行；不选 WSL 的会话照本机执行。只有官方支持 exec-host 的工具能跟随主机；终端、diff、文件树等客户端能力的边界见下。
 
-- **面板「在此目录新建会话」**：先登记工作区，再创建标准会话，随后调用官方 `toolExecHosts.set` 选中 WSL 主机和发行版目录；只有 set 成功才返回 `hostApplied: true`。旧 WSL preset 已删除，不再有降级重试。
-- **自动选主机（autoHost）**：cwd 是本发行版 UNC 路径、尚未记录执行主机选择的会话由 `src/host-route.ts` 调用 `toolExecHosts.set`：新会话（source=startup）一律可自动选（**preset 不阻止**；DSH 默认会给 header 写 `agentPreset:"standard"`，不再把它误当用户显式选择）；重启恢复的空白会话（无 turn）也会补选；旧 `wsl`/`wsl-*` 会话任意 source 都迁移。已选主机、别的发行版、非 UNC 路径、已有 turn 的普通恢复会话不覆盖。 **子 Agent / workflow 子会话**：官方 `dsh-tool-exec-host` 默认不继承父会话主机选择；本插件对 `header.origin="subagent"` 且带 `parentSession` 的子会话，读取父会话的 `toolExecHosts.selectionOf(parent)`，只要父会话选的是本插件的 WSL 主机，就把同一 `host/cwd` 设置到子会话（不要求子会话 cwd 是 UNC，也不依赖它是 startup/resume）。父会话未选主机或选了别的 host 时，继续走原有 UNC/空白规则。
+- **面板「在此目录新建会话」**：先登记工作区，再创建标准会话，随后调用官方 `execHostPolicy.setAllowedHosts(session,[host])` 记录允许主机，再 `await execHostPolicy.setCurrentHost(agent,host)` 选中 WSL 主机和发行版目录；只有切换成功才返回 `hostApplied: true`（失败时回滚允许列表为本机）。旧 WSL preset 已删除，不再有降级重试。
+- **自动选主机（autoHost）**：cwd 是本发行版 UNC 路径、尚未记录执行主机选择的会话由 `src/host-route.ts` 调用 `execHostPolicy.setAllowedHosts` + `setCurrentHost`：新会话（source=startup）一律可自动选（**preset 不阻止**；DSH 默认会给 header 写 `agentPreset:"standard"`，不再把它误当用户显式选择）；重启恢复的空白会话（无 turn）也会补选；旧 `wsl`/`wsl-*` 会话任意 source 都迁移。已选执行主机、别的发行版、非 UNC 路径、已有 turn 的普通恢复会话不覆盖。 **子 Agent / workflow 子会话**：官方 exec-host 默认不继承父会话主机选择；本插件对 `header.origin="subagent"` 且带 `parentSession` 的子会话，读取父会话的 `execHostPolicy.currentHost(parent)`，只要父会话选的是本插件的 WSL 主机，就把同一 `host/cwd` 设置到子会话（不要求子会话 cwd 是 UNC，也不依赖它是 startup/resume）。父会话未选主机或选了别的 host 时，继续走原有 UNC/空白规则。
 - **客户端 UI 跟随执行主机（0.15.2，2026-12-18 三审修复）**：
   - **文件面**：`src/client-host-aware.ts` 包装官方 `workspaceFiles` 的 `read/readBytes/stat/list/search/changes`。对 `workingDirectory.host` 是本插件 WSL handle 的会话（live 走 `sessions.get`；冷/历史会话走 `sessionPersistence.stat` 的 header + `sessionProjections` 缓存里的 `workingDirectoryHost`），通过 Cordis `symbols.original` 取 raw service，用带 `this.ctx.fs`/`get("subprocess")` 覆盖的 raw `this` 调官方 WorkspaceFiles；`read/stat/list/readBytes/search` 的嵌套 helper 都走官方 `ExecHostFiles` 与 WSL `rg`，不会因 traceable shadow 掉回本地 fs。可见路径空间保持客户端从会话投影拿到的 UNC/本地 cwd；`changes` 约 1s 轮询目标自身和目录直接子项的版本（目录里已有文件内容变化也能刷新），只把明确的 `FS_NOT_FOUND`/`ENOENT`/`ENOTDIR` 当 absent。二进制 range 只经官方 `ExecHostFiles.readBytes` 后切片，超过官方消息上限时原样报 `FS_TOO_LARGE`，不再回退 daemon。
   - **终端**：`src/terminal-host-aware.ts` 包装 `environment/shells/userLaunch/agentLaunch`。用户终端的 cwd、`/bin/bash` 与 `/bin/sh` 列表/标题跟随 WSL 主机，并通过 env 上的进程内 Symbol 上下文传给 `subprocess-bridge`；bridge 只改写带该上下文（或旧 UNC 兜底且非 Agent 标记）的调用，`/bin/sh` 实际启动 `sh`。官方 Agent 终端（`DSH_SHELL=1`/`DSH_PTY_SESSION_ID`）不再被改成 unsandboxed WSL bash：`danger-full-access` 跟随 WSL，`workspace-write`/`read-only` 明确报错让模型改用官方 bash。宿主查询抛错会写 startup.log 并回落宿主实现（不静默）；restore 删除包装恢复原型方法。
@@ -368,7 +368,7 @@ wsl -d $distro --exec bash -lc 'echo $HOME'
 
 ## 兼容性
 
-- **DSH**：最低要求 **`>=0.3.0-rc.3`**（下限 = 本机实测通过的版本）。0.15 起唯一执行路径依赖 DSH 的官方 exec-host（`ctx.execHosts` / `toolExecHosts`，0.3.0-rc.3 实测）；低于该版本不再声明支持。
+- **DSH**：最低要求 **`^0.4.0-alpha.1`**（下限 = 本机实测通过的版本）。唯一执行路径依赖 DSH 的官方 exec-host（`ctx.execHosts` / `ctx.execHostPolicy`，0.4.0-alpha.1 实测）；低于该版本不再声明支持。
   宿主真正执行的兼容门是 **`engines.dsh`**（rc/alpha 语义按 semver 实算，过期不会导致静默禁用）；
   `dsh.compatibility.dshReleases` 只是**声明**、宿主不校验。
 - **平台**：Windows + WSL2；macOS / Linux 不适用，WSL1 不支持。
@@ -417,7 +417,7 @@ wsl -d $distro --exec bash -lc 'echo $HOME'
 | `src/explorer.ts` | 面板数据面 `POST /remote-wsl/api`（同源 + 硬白名单） |
 | `src/open-editor.ts` | VS Code Remote-WSL URI 与资源管理器 UNC 候选纯函数 |
 | `src/exec-host-wsl.ts`、`src/exec-host-wsl-relay.ts` | **唯一 WSL 执行路径**：把发行版注册为 DSH 官方执行主机（`ctx.execHosts`）；relay + V8 帧兼容转码在 WSL 侧运行 |
-| `src/host-route.ts` | 启动空白 UNC 会话自动用官方 `toolExecHosts.set` 选 WSL 主机（`autoHost`） |
+| `src/host-route.ts` | 启动空白 UNC 会话自动用官方 `execHostPolicy.setAllowedHosts` + `setCurrentHost` 选 WSL 主机（`autoHost`） |
 | `src/official-bash.ts` | Windows standard preset 只有 pwsh（不支持 exec-host）⇒ 动态挂载官方 `dsh-tool-bash` 到根工具层；本机 Windows 调用由 `tools.guard` 拒绝；注入 WSL 主机会话的 shell 使用提示 |
 | `src/wsl-rpc.ts`、`src/fs-rpc.ts` | `wsl-rpc`：宿主到常驻守护的 RPC 客户端（面板 / `wsl_grep` / `wsl_glob`）；`fs-rpc`：守护内原生 fs 执行，仅服务该 RPC，不是 `ctx.fs` provider |
 | `src/search-tool.ts`、`src/native-search.ts`、`src/native-mount.ts` | 插件自有 `wsl_grep` / `wsl_glob` 的搜索后端与 `/mnt/<drive>` 原生搜索 |
@@ -486,6 +486,7 @@ $node = "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\primary-r
 
 ## 更新日志与许可
 
+- **0.17.0（本地 tag `v0.17.0`，2026-12-24，未发布到 npm）DSH 0.4 迁移、入口收敛与目录选择 helper**：① 兼容下限抬到 `^0.4.0-alpha.1`（`engines.dsh` / `dsh.devBaseline` / `dsh.compatibility.dshReleases` 同步，README 与 banner 重建）；② 把 0.3 的 `toolExecHosts` 迁移为官方 `execHostPolicy` + `execHosts`（`setAllowedHosts` → `setCurrentHost`，失败回滚本机允许列表；`host-route` 子会话继承与 `explorer.newSession` 同步）；③ `installExecHostWsl` 拆成 `execHosts` → `subprocess` 两段注入；`official-bash` / `client-host-aware` 在依赖未就绪或官方模块未导出时写 startup.log，不再静默；④ UI 入口收敛：侧栏 `Remote-WSL` + 会话头主机 chip + 会话内唯一 `WSL` 标签，工作台内分「主机总览 / 文件与工作区」；新增只读 `explorer.listHostDir`（WSL 内只读 Node 扫描、1000 项截断标记、AbortSignal 取消）加速目录选择；⑤ 删除 DSH 0.4 已移除的 `Workspace.path` 读取（只保留 `workspaceId` 存在性校验）并加 0.4 Workspace 形态回归测试。验证：`npm run verify` 全绿（406 tests / 398 pass / 8 skipped / 0 fail）；重启 DSH 后实机确认 `exec-host-wsl 已注册`、`official bash 已挂载`、`官方 workspaceFiles 已包装`。
 - **0.16.0（本地 tag `v0.16.0`，2026-12-22，未发布到 npm）Remote-WSL 主机工作台与共享新建会话编排**：新增 `WSL 主机` 视图与会话头主机 chip（portal 弹层、焦点/Esc 处理），真实读取 `explorer.snapshot` 分层展示目标 WSL、常驻守护、环境对齐与只读诊断；停止/重启守护走确认层并按活跃会话数说明影响；`stop` 返回 `ok:false` 不再误报成功；刷新失败保留旧快照但显示 stale 提示与重试；daemon/drift/verdict 改为显式三态，缺字段显示未知并隐藏依赖确定状态的动作；诊断逐项补读屏状态、中性字形与 12px 字号；旧资源管理器保留为独立视图 `remote-wsl-explorer`；`wsl-session.ts` 统一新旧入口的新建 WSL 会话编排（重试成功清空旧 `openError`，失败按 `opened:false/openError` 如实回传）。验证：`npm run verify` 全绿（390 tests / 382 pass / 8 skipped / 0 fail）；隔离 DSH Web 实例上的最终真实页面回归覆盖主机页、诊断、刷新失败、停止确认、`ok:false`、未知字段及新建会话三种 mock 结果，输出 `ALL_FINAL_UI_CHECKS_PASSED` 与 `NEW_SESSION_UI_CHECKS_PASSED`。
 - **0.15.2（已发布到 npm、tag `v0.15.2`，2026-12-18）三审修复**：① 官方 `workspaceChanges` 对 `exec.host` 工具的 whole-file file-capture 通过 `src/remote-changes.ts` 补齐（pre-execute 临时隐藏 exec.host + 根 fs.processPath 把远端 targetKey 映射 UNC，summary/diff 仍由官方 recorder 产出）；② git session-host 路由 discovery 输出按参数分流（toplevel→visible，gitDir/objects→UNC），GIT_* env 在 visibleRoot 下回 hostRoot，修复 host 侧 `copyFile(gitDir/index)` 与 alternate objects 指向本地旧目录的问题；③ 文件面支持冷会话（sessionPersistence + sessionProjections 的 workingDirectoryHost）；④ host-route 支持注入 logger，测试不再污染真实 `~/.dsh/remote-wsl/startup.log`；⑤ subprocess-bridge / terminal-host-aware 查询抛错写 startup.log 不静默；terminal 包装 restore 删除自有包装恢复原型方法；⑥ 陈旧模块注释更新，新增单测与真实 Electron/WSL harness（真实官方 workspaceChanges 对 WSL 非 git 目录的 before/after capture→summary→diff 通过）。
 - **0.15.1（已打 tag `v0.15.1` 于 `4177ea3`，尚未发布到 npm）补齐两个 P1**：无 sudo 准备 bubblewrap：`wsl_tools({action:"install",tool:"bwrap"})` 查已有路径后从发行版 apt 包解出二进制到 `~/.local/bin/bwrap`（固定脚本、不自动 `apt-get update`、有手动回退），`wsl_tools(action:"list")` 与 `wsl_doctor` 提示同步。多代理主机继承：`host-route` 对 `header.origin="subagent"` 子会话读取父会话的 `toolExecHosts` 选择并设置同一 WSL host/cwd，覆盖父会话手工选 WSL 而子会话 cwd 仍是 Windows 路径的情况；新增单测（真机 subagent 验收待做）。 **客户端 UI host-aware（开发中）**：`workspaceFiles` 文件树/预览/搜索/自动刷新改为官方 `ExecHostFiles` + 官方 WorkspaceFiles 方法（通过代理 this 换 fs/subprocess），`terminalController` 的 cwd/shell 列表跟随 WSL 主机，`subprocess-bridge` 按 `DSH_SESSION_ID` 路由终端；真实 WSL harness 验证了远端 `ExecHostFiles` 的 resolve/listDir/stat/readByteRange/streamText 与 WSL rg。 **评审修复（2026-12-18）**：workspaceFiles 改用 Cordis raw service 的 this，修复 traceable shadow 使嵌套 helper 回退本地 fs；stat/read 错误不再伪装成 absent，readByteRange 删除 daemon 回退；终端用户/Agent 终端分流、`/bin/sh` 生效，Agent 终端全权限跟随 WSL、受限模式明确拒绝；git discovery/snapshot 对本地 cwd 的 WSL 主机会话进 WSL 并映射输出；host-route 支持冷父会话投影缓存、set 失败回退 UNC、日志写 startup.log；changes 轮询目录直接子项并复用 parseWslUncPath；补真实 Cordis traceable、错误路径和 git 路由单测。

@@ -1,6 +1,7 @@
 /**
- * explorer.newSession 新架构回归锁：建标准会话后，用官方 toolExecHosts.set 选 WSL 执行主机。
- * 旧 WSL preset 路线已移除；没有 toolExecHosts / 主机未注册 / 选择失败都必须明确报错，不许假装切换成功。
+ * explorer.newSession 新架构回归锁（DSH 0.4.0-alpha.1 execHostPolicy API）：
+ * 建标准会话 → setAllowedHosts(session,[WSL]) → await setCurrentHost(agent, host)。
+ * 旧 WSL preset 路线已移除；没有 execHostPolicy / 主机未注册 / 选择失败都必须明确报错，不许假装切换成功。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,8 +25,9 @@ function remoteError(code, message) {
 }
 
 function harness(overrides = {}) {
-  const calls = { create: [], set: [], resolveAgent: [] };
+  const calls = { create: [], resolveAgent: [], allowed: [], setCurrent: [] };
   const session = { id: 'session-1', header: { cwd: UNC_DEBIAN } };
+  const agent = { id: 'session-1', session };
   const ctl = {
     async create(request) {
       calls.create.push(request);
@@ -35,16 +37,21 @@ function harness(overrides = {}) {
     async resolveAgent(sessionId) {
       calls.resolveAgent.push(sessionId);
       if (overrides.resolveAgent) return overrides.resolveAgent(sessionId);
-      return { agent: { id: sessionId, session } };
+      return { agent };
     },
   };
-  const service = {
-    hosts: overrides.hosts ?? (() => [{ handle: 'local', local: true }, { handle: HANDLE, local: false, displayName: 'WSL · test' }]),
-    async set(target, selection) {
-      calls.set.push({ target, selection });
-      if (overrides.set) return overrides.set(target, selection);
-      return { host: selection.host, cwd: selection.cwd };
+  const policy = {
+    setAllowedHosts(target, hosts) {
+      calls.allowed.push({ target, hosts });
+      if (overrides.setAllowedHosts) return overrides.setAllowedHosts(target, hosts);
     },
+    async setCurrentHost(targetAgent, host) {
+      calls.setCurrent.push({ agent: targetAgent, host });
+      if (overrides.setCurrentHost) return overrides.setCurrentHost(targetAgent, host);
+    },
+  };
+  const hostRegistry = {
+    list: overrides.list ?? (() => [{ handle: HANDLE, displayName: 'WSL · test' }]),
   };
   const registry = {
     get: (id) => (id === WORKSPACE.id ? WORKSPACE : undefined),
@@ -56,25 +63,29 @@ function harness(overrides = {}) {
     listDistros: () => ['debian'],
     listDistrosAsync: async () => ['debian'],
     distroStateProbe: () => ({ defaultName: 'debian', running: new Set(['debian']), versions: new Map(), ok: true }),
-    resolveVersion: () => ({ version: '0.3.0-rc.3', desktopVersion: '0.3.0-rc.3', pin: null, drift: null }),
+    resolveVersion: () => ({ version: '0.4.0-alpha.1', desktopVersion: '0.4.0-alpha.1', pin: null, drift: null }),
     writePin: () => true,
     webHosts: new Map(),
     sessionController: overrides.sessionController ?? (() => ctl),
-    workspaceRegistry: () => registry,
-    toolExecHosts: overrides.toolExecHosts ?? (() => service),
+    workspaceRegistry: overrides.workspaceRegistry ?? (() => registry),
+    execHostPolicy: overrides.execHostPolicy ?? (() => policy),
+    execHosts: overrides.execHosts ?? (() => hostRegistry),
   };
   const { handlers } = createExplorerHandlers(deps);
-  return { handlers, calls, session, service };
+  return { handlers, calls, session, agent, policy };
 }
 
-test('成功：建标准会话，并用 toolExecHosts.set 选中 WSL 主机和发行版内目录', async () => {
+test('成功：建标准会话，并记录允许主机 + 选中 WSL 主机和发行版内目录', async () => {
   const h = harness();
   const result = await h.handlers['explorer.newSession']({ path: LINUX_PATH });
   assert.deepEqual(h.calls.create, [{ cwd: UNC_DEBIAN }]);
   assert.equal('agentPreset' in h.calls.create[0], false, '旧 WSL preset 参数必须已移除');
-  assert.equal(h.calls.set.length, 1);
-  assert.equal(h.calls.set[0].target, h.session);
-  assert.deepEqual(h.calls.set[0].selection, { host: HANDLE, cwd: LINUX_PATH });
+  assert.equal(h.calls.allowed.length, 1);
+  assert.equal(h.calls.allowed[0].target, h.session);
+  assert.deepEqual(h.calls.allowed[0].hosts, [{ kind: 'exec-host', id: HANDLE, cwd: LINUX_PATH }]);
+  assert.equal(h.calls.setCurrent.length, 1);
+  assert.equal(h.calls.setCurrent[0].agent, h.agent, 'setCurrentHost 必须收到 agent（不是 session）');
+  assert.deepEqual(h.calls.setCurrent[0].host, { kind: 'exec-host', id: HANDLE, cwd: LINUX_PATH });
   assert.equal(result.ok, true);
   assert.equal(result.sessionId, 'session-1');
   assert.equal(result.hostApplied, true);
@@ -90,15 +101,30 @@ test('workspaceId：只传 workspaceId 给 create，主机目录仍用发行版�
   const result = await h.handlers['explorer.newSession']({ path: LINUX_PATH, workspaceId: 'ws-1' });
   assert.deepEqual(h.calls.create, [{ workspaceId: 'ws-1' }]);
   assert.equal('cwd' in h.calls.create[0], false);
-  assert.equal(h.calls.set[0].selection.cwd, LINUX_PATH);
+  assert.equal(h.calls.setCurrent[0].host.cwd, LINUX_PATH);
   assert.equal(result.workspaceId, 'ws-1');
 });
 
-test('没有 toolExecHosts 服务：在创建会话前报不可用（旧路线不再兜底）', async () => {
-  const h = harness({ toolExecHosts: () => undefined });
+test('workspaceId：0.4 Workspace 没有 path 字段时仍可建会话（不读取已移除的 Workspace.path）', async () => {
+  const h = harness({
+    workspaceRegistry: () => ({
+      get: (id) => (id === 'ws-1' ? { id: 'ws-1', environments: [] } : undefined),
+      create: () => ({ id: 'ws-1', environments: [] }),
+      resolveByPath: () => undefined,
+    }),
+  });
+  const result = await h.handlers['explorer.newSession']({ path: LINUX_PATH, workspaceId: 'ws-1' });
+  assert.deepEqual(h.calls.create, [{ workspaceId: 'ws-1' }]);
+  assert.equal('cwd' in h.calls.create[0], false);
+  assert.equal(h.calls.setCurrent[0].host.cwd, LINUX_PATH);
+  assert.equal(result.workspaceId, 'ws-1');
+});
+
+test('没有 execHostPolicy 服务：在创建会话前报不可用（旧路线不再兜底）', async () => {
+  const h = harness({ execHostPolicy: () => undefined });
   await assert.rejects(
     () => h.handlers['explorer.newSession']({ path: LINUX_PATH }),
-    (e) => e.code === 'E_UNAVAILABLE' && /toolExecHosts/.test(e.message),
+    (e) => e.code === 'E_UNAVAILABLE' && /execHostPolicy/.test(e.message),
   );
   assert.equal(h.calls.create.length, 0, '没有主机选择能力时不应先建一个本机会话');
 });
@@ -113,7 +139,7 @@ test('execHost=false：没有派生主机，在创建会话前报不可用', asy
 });
 
 test('执行主机未注册：创建前就报不可用，提示检查 exec-host bundle', async () => {
-  const h = harness({ hosts: () => [{ handle: 'local', local: true }] });
+  const h = harness({ list: () => [{ handle: 'other-host' }] });
   await assert.rejects(
     () => h.handlers['explorer.newSession']({ path: LINUX_PATH }),
     (e) => e.code === 'E_UNAVAILABLE' && e.message.includes(HANDLE) && /未在宿主注册/.test(e.message),
@@ -140,22 +166,22 @@ test('create 失败：原样报 E_UNAVAILABLE，不重试不带 preset 的旧降
     (e) => e.code === 'E_UNAVAILABLE' && /创建 DSH 会话失败/.test(e.message) && /old preset error/.test(e.message),
   );
   assert.equal(h.calls.create.length, 1);
-  assert.equal(h.calls.set.length, 0);
+  assert.equal(h.calls.setCurrent.length, 0);
 });
 
-test('拿不到会话对象：报错带上已创建的 sessionId，且不调用 set', async () => {
+test('拿不到会话对象：报错带上已创建的 sessionId，且不调用 setCurrentHost', async () => {
   const h = harness({ resolveAgent: () => ({ error: 'session/not-found' }) });
   await assert.rejects(
     () => h.handlers['explorer.newSession']({ path: LINUX_PATH }),
     (e) => e.code === 'E_UNAVAILABLE' && /session-1/.test(e.message) && /拿不到会话对象/.test(e.message),
   );
   assert.equal(h.calls.create.length, 1);
-  assert.equal(h.calls.set.length, 0);
+  assert.equal(h.calls.setCurrent.length, 0);
 });
 
-test('service.set 失败：报 host-select-failed，带上 sessionId，明确会话保持本机', async () => {
+test('setCurrentHost 失败：报 host-select-failed，恢复本机允许列表，明确会话保持本机', async () => {
   const h = harness({
-    set: () => {
+    setCurrentHost: () => {
       throw new Error('directory "/home/g/project" does not exist on host "wsl-debian"');
     },
   });
@@ -168,7 +194,9 @@ test('service.set 失败：报 host-select-failed，带上 sessionId，明确会
       /保持在本机/.test(e.message) &&
       /does not exist/.test(e.message),
   );
-  assert.equal(h.calls.set.length, 1);
+  assert.equal(h.calls.setCurrent.length, 1);
+  assert.equal(h.calls.allowed.length, 2, '失败后应回滚允许列表');
+  assert.deepEqual(h.calls.allowed[1].hosts, [{ kind: 'local' }]);
 });
 
 test('workspaceId 不存在：保持 E_ARG，且不创建会话', async () => {
@@ -178,5 +206,5 @@ test('workspaceId 不存在：保持 E_ARG，且不创建会话', async () => {
     (e) => e.code === 'E_ARG' && /ws-missing/.test(e.message) && /addWorkspace/.test(e.message),
   );
   assert.equal(h.calls.create.length, 0);
-  assert.equal(h.calls.set.length, 0);
+  assert.equal(h.calls.setCurrent.length, 0);
 });

@@ -20,6 +20,17 @@ export const HC_CSS = `
 .dsh-rw-hc-inner{max-width:1120px;margin:0 auto;padding:26px 28px 42px}
 .dsh-rw-hc-root:not(.dsh-rw-hc-root--dialog) .dsh-rw-hc-inner{padding-bottom:190px}
 .dsh-rw-hc-root--dialog .dsh-rw-hc-inner{max-width:none;padding:22px 24px 26px}
+/* 工作台是唯一主入口：页内只分「主机总览 / 文件与工作区」两个分页，不再往会话标签栏加 View。 */
+.dsh-rw-hc-shell{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-base);container-type:inline-size;container-name:rw-hc}
+.dsh-rw-hc-tabbar{display:flex;align-items:center;gap:4px;padding:8px 18px 0;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);flex:none}
+.dsh-rw-hc-tab{position:relative;display:inline-flex;align-items:center;height:34px;padding:0 12px;border:0;border-radius:8px 8px 0 0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;font-weight:600;line-height:20px;cursor:pointer;white-space:nowrap}
+.dsh-rw-hc-tab:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dsh-rw-hc-tab[aria-selected="true"]{color:var(--dsw-alias-label-primary)}
+.dsh-rw-hc-tab[aria-selected="true"]::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2px;border-radius:2px;background:var(--dsw-alias-brand-primary)}
+.dsh-rw-hc-tab:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
+.dsh-rw-hc-tabpanel{display:flex;flex-direction:column;flex:1;min-height:0}
+.dsh-rw-hc-tabpanel>.dsh-rw-hc-root{flex:1;min-height:0;height:auto}
+.dsh-rw-hc-tabpanel>.dsh-rw-root{flex:1;min-height:0;height:auto}
 .dsh-rw-hc-top{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:18px;flex-wrap:wrap}
 .dsh-rw-hc-intro{min-width:0}
 .dsh-rw-hc-eyebrow{display:flex;align-items:center;gap:7px;margin-bottom:5px;color:var(--dsw-alias-label-secondary);font-size:10.5px;line-height:16px;font-weight:650;letter-spacing:.11em;text-transform:uppercase}
@@ -150,7 +161,6 @@ export const HC_CSS = `
 .dsh-rw-hc-impact svg{color:var(--dsw-alias-state-error-primary);flex:none;margin-top:2px}
 .dsh-rw-hc-impact b{color:var(--dsw-alias-label-primary);font-weight:650}
 .dsh-rw-hc-confirm-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:15px 18px 17px;flex-wrap:wrap}
-
 @container rw-hc (max-width:760px){
   .dsh-rw-hc-inner{padding:20px 18px 30px}
   .dsh-rw-hc-root:not(.dsh-rw-hc-root--dialog) .dsh-rw-hc-inner{padding-bottom:180px}
@@ -196,6 +206,10 @@ function focusableIn(root: any): any[] {
 
 /** 打开期间把焦点放进弹层、Tab 循环，Escape 关闭；卸载时交还给之前的焦点。 */
 function useDialogFocus(open: boolean, ref: any, onClose: () => void, initialSelector: string): void {
+  // 与官方 useModalLayer 同形：回调放 ref，effect 只随 open / 目标节点 / 初始焦点选择器运行。
+  // 若把 onClose 放进依赖，父级每次重渲染传入新闭包都会导致焦点被重置回初始控件。
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
   React.useEffect(() => {
     if (!open) return undefined;
     const previous = typeof document !== 'undefined' ? document.activeElement : null;
@@ -203,13 +217,14 @@ function useDialogFocus(open: boolean, ref: any, onClose: () => void, initialSel
     const initial = node && typeof node.querySelector === 'function' ? node.querySelector(initialSelector) : null;
     if (initial && typeof initial.focus === 'function') initial.focus();
     const onKey = (event: any) => {
-      // 确认层是叠加在主机弹层之上的 alertdialog；外层的 Esc/Tab 不得越过它把弹层也关掉。
-      const nestedAlert = typeof document !== 'undefined' ? document.querySelector('[role="alertdialog"]') : null;
-      if (nestedAlert && !(ref.current && typeof ref.current.contains === 'function' && ref.current.contains(nestedAlert))) return;
+      // 叠加层按 DOM 顺序后出现（确认层、官方目录对话框）：只有持有最上层 dialog 的那层响应 Esc/Tab。
+      const layers = typeof document !== 'undefined' ? document.querySelectorAll('[role="alertdialog"],[role="dialog"][aria-modal="true"]') : [];
+      const topLayer = layers.length > 0 ? layers[layers.length - 1] : null;
+      if (topLayer && !(ref.current && typeof ref.current.contains === 'function' && ref.current.contains(topLayer))) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -230,7 +245,7 @@ function useDialogFocus(open: boolean, ref: any, onClose: () => void, initialSel
       document.removeEventListener('keydown', onKey, true);
       if (previous && typeof (previous as any).focus === 'function') (previous as any).focus();
     };
-  }, [open, ref, onClose, initialSelector]);
+  }, [open, ref, initialSelector]);
 }
 
 function IconMonitor({ size = 16 }: { size?: number }) {
@@ -391,30 +406,45 @@ function ConfirmLayer({ action, count, sessionsUnknown, busy, t, onCancel, onCon
 }
 
 /**
- * 主机工作台本体：既用于 conversation.view 整页，也用于会话头 chip 的弹层。
+ * 主机工作台本体：既用于侧栏主入口的整页，也用于会话头 chip 的弹层。
  * 所有数据都从已有 explorer API 读取；动作按需执行并刷新同一份快照。
  */
-function HostConsole({ ctx, api, i18n, variant, onClose }: any) {
+function HostConsole({ ctx, api, i18n, variant, onClose, renderFactorySlot }: any) {
   useI18n(i18n);
   const t = i18n.t;
   const { model, load } = useHostData(api);
   const [busy, setBusy] = React.useState(null);
   const [notice, setNotice] = React.useState(null);
   const [confirmAction, setConfirmAction] = React.useState(null);
+  const [pickerOpen, setPickerOpen] = React.useState(false);
   const [diag, setDiag] = React.useState({ open: false, loading: false, data: null, error: null });
   const data = model.data;
   const s = summarizeSnapshot(data);
   const targetName = typeof s.target.distro === 'string' && s.target.distro ? s.target.distro : t('hc.unknown');
   const cwd = typeof s.target.cwd === 'string' ? s.target.cwd : '';
+  const execHostHandle = typeof s.target.execHostHandle === 'string' && s.target.execHostHandle
+    ? s.target.execHostHandle
+    : targetName !== t('hc.unknown') ? 'wsl-' + targetName : null;
   const distroState = s.active && s.active.reachable === true ? 'ok' : s.active && s.active.reachable === false ? 'idle' : 'unknown';
   const distroLabel = distroState === 'ok' ? t('hc.reachable') : distroState === 'idle' ? t('hc.stopped') : t('hc.unknown');
   const activeCount = activeSessionCount(data);
   const sessionsUnknown = activeCount === null;
   const daemonSlot = s.daemonSlot;
+  /**
+   * 官方 directory.browser.dialog 的加载 effect 依赖 listDirectory 的函数身份：
+   * 每次渲染都新建内联回调会让它重置目录并重新扫描（表现为选择框闪烁 / 一直「加载中」）。
+   * 这里只在 api / 当前目录 / 兜底目录变化时换身份；父级无关重渲染不再触发重新加载。
+   */
+  const pickerBase = typeof s.target.wslHome === 'string' && s.target.wslHome ? s.target.wslHome : '/';
+  const listPickerDir = React.useCallback(
+    (path?: string, signal?: AbortSignal) => api.listHostDir({ path: path || cwd || pickerBase }, { signal }),
+    [api, cwd, pickerBase],
+  );
 
   const changeDistro = (name: string) => {
     if (api && typeof api.setDistro === 'function') api.setDistro(name || null);
     try { if (typeof localStorage !== 'undefined') localStorage.setItem(DISTRO_KEY, name || ''); } catch (_e) { /* storage is optional */ }
+    setPickerOpen(false);
     setNotice(null);
     load({ refresh: true });
   };
@@ -465,13 +495,14 @@ function HostConsole({ ctx, api, i18n, variant, onClose }: any) {
     }
   };
 
-  const createSession = async () => {
+  const createSession = async (overridePath?: string) => {
     if (busy) return;
-    if (!cwd) { setNotice({ kind: 'error', text: t('hc.cwdMissing') }); return; }
+    const path = typeof overridePath === 'string' && overridePath.length > 0 ? overridePath : cwd;
+    if (!path) { setNotice({ kind: 'error', text: t('hc.cwdMissing') }); return; }
     setBusy('new');
     setNotice(null);
     try {
-      const created = await createWslSession({ ctx, api, path: cwd });
+      const created = await createWslSession({ ctx, api, path });
       const id = created && typeof created.sessionId === 'string' ? created.sessionId : '';
       if (!id) throw new Error(t('hc.unknown'));
       const opened = created.opened;
@@ -512,7 +543,7 @@ function HostConsole({ ctx, api, i18n, variant, onClose }: any) {
   const renderTopActions = () => React.createElement(
     'div',
     { className: 'dsh-rw-hc-top-actions' },
-    s.distros.length > 1
+    (s.distros.length > 0 || targetName !== t('hc.unknown'))
       ? React.createElement(
           'label',
           { className: 'dsh-rw-hc-field' },
@@ -520,7 +551,7 @@ function HostConsole({ ctx, api, i18n, variant, onClose }: any) {
           React.createElement(
             'select',
             { className: 'dsh-rw-hc-select', value: targetName, onChange: (e: any) => changeDistro(e.target.value), 'aria-label': t('hc.targetDistro'), disabled: busy !== null || model.loading },
-            s.distros.map((row: any) => React.createElement('option', { key: row.name, value: row.name }, row.name + (row.default ? ' · default' : ''))),
+            (s.distros.length > 0 ? s.distros : [{ name: targetName, default: false }]).map((row: any) => React.createElement('option', { key: row.name, value: row.name }, row.name + (row.default ? ' · ' + t('hc.defaultDistro') : ''))),
           ),
         )
       : null,
@@ -618,7 +649,7 @@ function HostConsole({ ctx, api, i18n, variant, onClose }: any) {
         'div',
         { className: 'dsh-rw-hc-kv' },
         React.createElement('span', { className: 'dsh-rw-hc-kv-label' }, t('hc.hostHandle')),
-        React.createElement('span', { className: 'dsh-rw-hc-kv-value' }, targetName !== t('hc.unknown') ? 'wsl-' + targetName : t('hc.unknown')),
+        React.createElement('span', { className: 'dsh-rw-hc-kv-value' }, execHostHandle || t('hc.unknown')),
       ),
       React.createElement(
         'div',
@@ -851,7 +882,19 @@ function HostConsole({ ctx, api, i18n, variant, onClose }: any) {
         React.createElement(
           'div',
           { className: 'dsh-rw-hc-hero-actions' },
-          React.createElement('button', { type: 'button', className: 'dsh-rw-hc-btn dsh-rw-hc-btn--primary', onClick: createSession, disabled: busy !== null || !cwd }, busy === 'new' ? t('hc.creatingSession') : t('hc.newSession')),
+          React.createElement('button', { type: 'button', className: 'dsh-rw-hc-btn dsh-rw-hc-btn--primary', onClick: () => createSession(), disabled: busy !== null || !cwd }, busy === 'new' ? t('hc.creatingSession') : t('hc.newSession')),
+          React.createElement('button', {
+            type: 'button',
+            className: 'dsh-rw-hc-btn',
+            onClick: () => {
+              if (typeof renderFactorySlot !== 'function') {
+                setNotice({ kind: 'error', text: t('hc.pickDirUnavailable') });
+                return;
+              }
+              setPickerOpen(true);
+            },
+            disabled: busy !== null || !cwd,
+          }, t('hc.pickDir')),
         ),
       ),
       React.createElement(
@@ -882,24 +925,98 @@ function HostConsole({ ctx, api, i18n, variant, onClose }: any) {
         onConfirm: () => runDaemon(confirmAction),
       })
     : null;
+  const pickerNode = pickerOpen && data && typeof renderFactorySlot === 'function'
+    ? renderFactorySlot('directory.browser.dialog', {
+        open: true,
+        busy: busy === 'new',
+        listDirectory: listPickerDir,
+        onOpen: (path: string) => { setPickerOpen(false); createSession(path); },
+        onClose: () => { if (busy !== 'new') setPickerOpen(false); },
+      }, {
+        fallback: React.createElement('div', { className: 'dsh-rw-hc-errorbox', role: 'alert' }, t('hc.pickDirUnavailable')),
+      })
+    : null;
 
   return React.createElement(
     'section',
     { className: 'dsh-rw-hc-root' + (variant === 'dialog' ? ' dsh-rw-hc-root--dialog' : ''), 'data-dsh-remote-wsl': variant === 'dialog' ? 'host-dialog' : 'host-center', 'aria-label': t('hc.title') },
-    React.createElement('div', { className: 'dsh-rw-hc-inner' }, top, noticeNode, staleNode, body, confirmNode),
+    React.createElement('div', { className: 'dsh-rw-hc-inner' }, top, noticeNode, staleNode, body, confirmNode, pickerNode),
   );
 }
 
 /**
- * 创建新的主机工作台组件与 header chip 组件。
+ * 创建唯一的主机工作台组件与会话头 chip 组件。
+ * 工作台是插件唯一主入口（侧栏 Remote-WSL）：页内分页承载主机总览与旧资源管理器能力，
+ * 会话顶部只注册一个统一的 WSL 标签（原来并列的「WSL 主机 / WSL 资源管理器」两个标签合并）。
  * @param ctx client 插件上下文（用于新建会话后打开会话）
  * @param api 现有 explorer API 实例
  * @param i18n 现有插件 i18n 实例
+ * @param panels 可选的分页组件（{ Explorer }：旧资源管理器的文件/工作区面板）
  */
-export function createHostSurfaces(ctx: any, api: any, i18n: any) {
-  function HostCenter() {
+export function createHostSurfaces(ctx: any, api: any, i18n: any, panels?: { Explorer?: any }) {
+  const Explorer = panels && typeof panels.Explorer === 'function' ? panels.Explorer : null;
+
+  function HostCenter(props: any) {
     useI18n(i18n);
-    return React.createElement(HostConsole, { ctx, api, i18n, variant: 'page' });
+    const t = i18n.t;
+    const [tab, setTab] = React.useState('host');
+    const renderFactorySlot = props && props.renderFactorySlot;
+    if (Explorer === null) {
+      return React.createElement(HostConsole, { ctx, api, i18n, variant: 'page', renderFactorySlot });
+    }
+    const tabs = [
+      { id: 'host', label: t('hc.tabHost') },
+      { id: 'files', label: t('hc.tabFiles') },
+    ];
+    const onTabKey = (event: any) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const next = tab === 'host' ? 'files' : 'host';
+      setTab(next);
+      if (typeof document !== 'undefined') {
+        const el = document.getElementById('dsh-rw-tab-' + next);
+        if (el && typeof el.focus === 'function') el.focus();
+      }
+    };
+    return React.createElement(
+      'div',
+      { className: 'dsh-rw-hc-shell', 'data-dsh-remote-wsl': 'host-shell' },
+      React.createElement(
+        'div',
+        { className: 'dsh-rw-hc-tabbar', role: 'tablist', 'aria-label': t('hc.tabsLabel') },
+        tabs.map((item: any) => React.createElement(
+          'button',
+          {
+            key: item.id,
+            id: 'dsh-rw-tab-' + item.id,
+            type: 'button',
+            role: 'tab',
+            className: 'dsh-rw-hc-tab',
+            'data-dsh-remote-wsl': 'host-tab',
+            'data-tab': item.id,
+            'aria-selected': tab === item.id,
+            'aria-controls': 'dsh-rw-tabpanel-' + item.id,
+            tabIndex: tab === item.id ? 0 : -1,
+            onClick: () => setTab(item.id),
+            onKeyDown: onTabKey,
+          },
+          item.label,
+        )),
+      ),
+      React.createElement(
+        'div',
+        {
+          className: 'dsh-rw-hc-tabpanel',
+          id: 'dsh-rw-tabpanel-' + tab,
+          role: 'tabpanel',
+          'aria-labelledby': 'dsh-rw-tab-' + tab,
+          'data-dsh-remote-wsl': 'host-tabpanel',
+        },
+        tab === 'host'
+          ? React.createElement(HostConsole, { ctx, api, i18n, variant: 'page', renderFactorySlot })
+          : React.createElement(Explorer, {}),
+      ),
+    );
   }
 
   function HostChip(props: any) {
@@ -955,7 +1072,7 @@ export function createHostSurfaces(ctx: any, api: any, i18n: any) {
                   React.createElement('div', { className: 'dsh-rw-hc-modal-title' }, React.createElement(IconMonitor, { size: 15 }), React.createElement('span', null, t('hc.dialogTitle'))),
                   React.createElement('button', { type: 'button', className: 'dsh-rw-hc-iconbtn', onClick: close, 'aria-label': t('hc.close'), 'data-autofocus': true }, '×'),
                 ),
-                React.createElement('div', { className: 'dsh-rw-hc-modal-body' }, React.createElement(HostConsole, { ctx, api, i18n, variant: 'dialog', onClose: close })),
+                React.createElement('div', { className: 'dsh-rw-hc-modal-body' }, React.createElement(HostConsole, { ctx, api, i18n, variant: 'dialog', onClose: close, renderFactorySlot: props && props.renderFactorySlot })),
               ),
             ),
             document.body,

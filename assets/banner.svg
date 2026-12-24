@@ -32,7 +32,7 @@
 <text x="360" y="492" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="21" fill="#D7E3EC" text-anchor="middle">跨宿主重连</text>
 <rect x="460" y="462" width="196" height="46" rx="23" ry="23" fill="#0B1423" stroke="#26405A" stroke-width="1.2"/>
 <text x="558" y="492" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="21" fill="#D7E3EC" text-anchor="middle">远程资源管理器</text>
-<text x="112" y="556" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="18" fill="#5E697D" >Windows 11 · WSL2 · DSH 0.3.0-rc.3 · 面板中英双语</text>
+<text x="112" y="556" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="18" fill="#5E697D" >Windows 11 · WSL2 · DSH 0.4.0-alpha.1 · 面板中英双语</text>
 <text x="112" y="664" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="22" fill="#57B6D8" >关掉客户端 ≠ 会话结束</text>
 <text x="470" y="664" font-family="Inter, &quot;Segoe UI&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif" font-size="20" fill="#7C8CA0" >11 个工具 · 常驻守护 · 版本对齐</text>
 <rect x="1210" y="116" width="352" height="142" rx="12" ry="12" fill="#061A2B" stroke="#1E4460" stroke-width="1.2"/>

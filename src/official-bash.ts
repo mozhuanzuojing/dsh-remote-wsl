@@ -69,7 +69,7 @@ export function localBashDenial(exec) {
 
 /**
  * 生成给模型的 shell 工具提示（纯函数，便于单测）。
- * @param selection - toolExecHosts.selectionOf(session) 的返回值
+ * @param selection - 由 execHostPolicy.currentHost(session) 的 `{kind:'exec-host', id, cwd}` 适配出的 `{host, cwd}`
  * @param handle - 本插件的 WSL 执行主机 handle
  * @param displayName - 显示名
  */
@@ -124,9 +124,27 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
       log(`official bash：加载失败（${e?.message ?? e}）`);
       return;
     }
-    if (disposed || !mod || typeof mod.apply !== 'function') return;
+    if (disposed) return;
+    if (!mod || typeof mod.apply !== 'function') {
+      log('official bash：官方 @deepseek-ai/dsh-tool-bash 未导出 apply；跳过挂载（wsl_exec 仍可用）');
+      return;
+    }
     const baseDeps = Array.isArray(mod.inject) ? [...mod.inject] : ['tools', 'shell', 'systemPrompt', 'shellEnv', 'workingDirectory'];
-    const deps = [...new Set([...baseDeps, 'toolExecHosts'])];
+    const deps = [...new Set([...baseDeps, 'execHostPolicy'])];
+    const missing = typeof ctx.get === 'function'
+      ? deps.filter((key) => {
+          try {
+            return ctx.get(key) === undefined;
+          } catch {
+            return false;
+          }
+        })
+      : [];
+    if (missing.length) {
+      log(
+        `official bash：等待依赖服务（${missing.join(', ')}）；若缺少 execHostPolicy，请确认已启用 @deepseek-ai/dsh-client-ui-exec-host bundle`,
+      );
+    }
     ctx.inject(deps, (child) => {
       if (disposed) return;
       try {
@@ -135,7 +153,19 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
         log(`official bash：挂载失败（${e?.message ?? e}）`);
         return;
       }
-      const get = (k) => (typeof child.get === 'function' ? child.get(k) : undefined);
+      const get = (k) => {
+        try {
+          const value = typeof child.get === 'function' ? child.get(k) : undefined;
+          if (value !== undefined) return value;
+        } catch {
+          /* 退回属性访问 */
+        }
+        try {
+          return child[k];
+        } catch {
+          return undefined;
+        }
+      };
       const tools = get('tools');
       if (tools && typeof tools.guard === 'function') {
         try {
@@ -145,8 +175,8 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
         }
       }
       const sp = get('systemPrompt');
-      const hosts = get('toolExecHosts');
-      if (registration && sp && typeof sp.context === 'function' && hosts && typeof hosts.selectionOf === 'function') {
+      const policy = get('execHostPolicy');
+      if (registration && sp && typeof sp.context === 'function' && policy && typeof policy.currentHost === 'function') {
         try {
           const base = typeof sp.getContextOrder === 'function' ? sp.getContextOrder('WORKING_DIRECTORY') : 100;
           sp.context({
@@ -156,7 +186,8 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
             interpolate: false,
             text: ({ agent } = {}) => {
               try {
-                const selected = agent && agent.session ? hosts.selectionOf(agent.session) : undefined;
+                const current = agent && agent.session ? policy.currentHost(agent.session) : undefined;
+                const selected = current && current.kind === 'exec-host' ? { host: current.id, cwd: current.cwd } : undefined;
                 return bashToolGuidance(selected, registration.handle, registration.displayName);
               } catch {
                 return '';

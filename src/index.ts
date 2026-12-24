@@ -74,6 +74,41 @@ export function apply(ctx, rawConfig = {}) {
   const webHosts = new Map(); // port -> WebHost
   const version = resolveVersion(config);
   let swept = null; // 孤儿清理只做一次（懒触发，不给宿主启动加成本）
+  // 真实桌面里插件 ctx 受注入约束：直接 ctx.get('execHosts') 取不到未声明服务。
+  // 用可选子注入持有官方服务引用，服务上线/重载后自动更新，不要求插件启动时全部就绪。
+  const svc = {
+    workspaceRegistry: { current: null },
+    sessionController: { current: null },
+    execHostPolicy: { current: null },
+    execHosts: { current: null },
+  };
+  for (const name of ['workspaceRegistry', 'sessionController', 'execHostPolicy', 'execHosts'] as const) {
+    const holder = svc[name];
+    try {
+      ctx.inject([name], (child: any) => {
+        let resolved = null;
+        try { resolved = child[name]; } catch (_error) { resolved = null; }
+        if (!resolved && typeof child.get === 'function') {
+          try { resolved = child.get(name); } catch (_error) { resolved = null; }
+        }
+        if (!resolved && typeof child.get === 'function') {
+          try { resolved = child.get(name, false); } catch (_error) { resolved = null; }
+        }
+        holder.current = resolved || null;
+        return () => { if (holder.current === resolved) holder.current = null; };
+      });
+    } catch (_error) {
+      holder.current = null;
+    }
+  }
+  /** 兼容旧宿主：子注入尚未落定时仍按原路径尝试 ctx.get（取不到返回 undefined）。 */
+  const hostService = (name: string) => {
+    try {
+      return typeof ctx?.get === 'function' ? ctx.get(name) : undefined;
+    } catch (_error) {
+      return undefined;
+    }
+  };
 
   /** 首次工具调用时清一次孤儿运行时；失败不影响主流程。 */
   const ensureSwept = async () => {
@@ -283,16 +318,17 @@ export function apply(ctx, rawConfig = {}) {
     webHosts,
     // A1（task-23）：`explorer.addWorkspace` 要调 host 的 `workspaceRegistry`（T11 实测的服务名）。
     // 这里只给一个**取服务**的闭包：服务没挂上时返回 undefined，由 explorer.ts 侧给可读 503 + 一行降级日志。
-    workspaceRegistry: () => (typeof ctx?.get === 'function' ? ctx.get('workspaceRegistry') : undefined),
+    workspaceRegistry: () => svc.workspaceRegistry.current || hostService('workspaceRegistry'),
     // 2026-10-22：面板「在此目录新建会话」= 真正的 DSH 会话（sessionController.create({cwd})）。
-    sessionController: () => (typeof ctx?.get === 'function' ? ctx.get('sessionController') : undefined),
-    // 0.15：面板新建会话后通过官方 toolExecHosts 选择 WSL 执行主机（不再注册 WSL preset）。
-    toolExecHosts: () => (typeof ctx?.get === 'function' ? ctx.get('toolExecHosts') : undefined),
+    sessionController: () => svc.sessionController.current || hostService('sessionController'),
+    // 0.4.0-alpha.1+：先记录会话允许的主机，再选当前主机（execHostPolicy），并在 execHosts 确认已注册。
+    execHostPolicy: () => svc.execHostPolicy.current || hostService('execHostPolicy'),
+    execHosts: () => svc.execHosts.current || hostService('execHosts'),
   });
 
   // 0.15：WSL 执行世界（agent preset + 自研 fs/shell/search provider + UNC 写桥）全部移除。
   // 新的唯一执行路径是官方 exec-host（installExecHostWsl）；这里只保留启动会话的自动主机选择：
-  // cwd 是本发行版 UNC 的新建空白会话，用 toolExecHosts.set 选中 WSL 主机。
+  // cwd 是本发行版 UNC 的新建空白会话，用 execHostPolicy 选中 WSL 主机。
   applyHostRoute(ctx, config);
   // 旧 wsl / wsl-<mode> preset 已删除；为历史会话里记录的这些 preset id 注册与基础 preset
   // 同构的兼容别名（标准工具 + host 选择，不是旧执行世界）。host-route 会在恢复时自动选 WSL 主机。

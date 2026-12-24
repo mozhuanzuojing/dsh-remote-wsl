@@ -2,7 +2,7 @@
  * dsh-remote-wsl / client-host-aware —— 让官方右侧栏「工作区文件」跟随会话的 WSL 执行主机。
  *
  * 官方 `workspaceFiles`（sidebar-files / documentpreview / 文件搜索 / 文件监听背后的 Host 服务）
- * 用的是宿主本地 `ctx.fs` 与 `ctx.get('subprocess')`；它不读取 `toolExecHosts` 的选择。本模块
+ * 用的是宿主本地 `ctx.fs` 与 `ctx.get('subprocess')`；它不读取 `execHostPolicy` 的选择。本模块
  * 在 Host 侧包装 `workspaceFiles` 实例方法，不改官方 UI 组件，也不复制它的分页/预览/搜索逻辑：
  *
  *   会话的 `workingDirectory.host(session)` 指向本插件 WSL handle 时：
@@ -592,7 +592,11 @@ export function installClientHostAware(ctx, rawConfig = {}, options = {}) {
       log(`client UI host-aware：加载官方 fs-exec-host 失败（${e?.message ?? e}）`);
       return;
     }
-    if (disposed || !mod || typeof mod.ExecHostFiles !== 'function') return;
+    if (disposed) return;
+    if (!mod || typeof mod.ExecHostFiles !== 'function') {
+      log('client UI host-aware：官方 @deepseek-ai/dsh-fs-exec-host 未导出 ExecHostFiles；跳过 workspaceFiles 包装');
+      return;
+    }
     let cordisSymbols;
     try {
       const cordisPath = findOfficialCordisModule({ anchors: options.anchors, resolveModule: options.resolveCordisModule });
@@ -614,7 +618,22 @@ export function installClientHostAware(ctx, rawConfig = {}, options = {}) {
       log('client UI host-aware：Cordis 未导出 symbols.original；跳过 workspaceFiles 包装');
       return;
     }
-    ctx.inject(['workspaceFiles', 'sessions', 'workingDirectory', 'execHosts'], (child) => {
+    const deps = ['workspaceFiles', 'sessions', 'workingDirectory', 'execHosts'];
+    const missing = typeof ctx.get === 'function'
+      ? deps.filter((key) => {
+          try {
+            return ctx.get(key) === undefined;
+          } catch {
+            return false;
+          }
+        })
+      : [];
+    if (missing.length) {
+      log(
+        `client UI host-aware：等待依赖服务（${missing.join(', ')}）；workspaceFiles 包装尚未安装（execHosts 需启用 @deepseek-ai/dsh-client-ui-exec-host bundle）`,
+      );
+    }
+    ctx.inject(deps, (child) => {
       if (disposed) return;
       const get = (k) => (typeof child.get === 'function' ? child.get(k) : undefined);
       const service = get('workspaceFiles');

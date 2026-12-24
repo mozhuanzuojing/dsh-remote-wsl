@@ -73,6 +73,9 @@ import { execHostRegistrationOf } from './exec-host-wsl.ts';
 import { readDaemonRecord } from './daemon-protocol.ts';
 import { doctorReport } from './doctor.ts';
 import { collectDoctorFacts } from './doctor-facts.ts';
+import { activeLifecycle } from './lifecycle.ts';
+import { createHostDirLister, HOST_DIR_MAX_ENTRIES, HOST_DIR_TIMEOUT_MS } from './host-dir-helper.ts';
+export { HOST_DIR_MAX_ENTRIES, HOST_DIR_TIMEOUT_MS } from './host-dir-helper.ts';
 
 /** RPC 的**逐字**方法名（client 半按这些字符串调用）。 */
 export const EXPLORER_METHODS = [
@@ -81,6 +84,7 @@ export const EXPLORER_METHODS = [
   'explorer.daemon',
   'explorer.fixPin',
   'explorer.listDir',
+  'explorer.listHostDir',
   'explorer.addWorkspace',
   'explorer.newSession',
   'explorer.openExternal',
@@ -265,13 +269,15 @@ export function withModulePrefix(message) {
  * @param method 报错文案里用的方法名（缺省 `explorer.listDir` ⇒ 老调用方文案**逐字不变**）
  * @returns 归一化后的路径（合并重复 `/`、去尾 `/`、根保持 `/`）
  */
-function assertSafeWslPath(value, method = 'explorer.listDir') {
+function assertSafeWslPath(value, method = 'explorer.listDir', { posixNames = false } = {}) {
   const raw = str(value);
   if (raw.length === 0) failArg(`remote-wsl: ${method} 需要 path（WSL 绝对路径，例如 /home/g）`);
   if (raw.includes('\0')) failArg(`remote-wsl: ${method} 的 path 含 NUL 字节，拒绝`);
   if (!raw.startsWith('/')) {
     failArg(`remote-wsl: ${method} 的 path 必须是 WSL 绝对路径（以 / 开头），收到 "${raw}"（Windows 盘符请写成 /mnt/c/...）`);
   }
+  // listHostDir 直接经 wsl.exe argv 读取，不把它拼进 UNC；允许 POSIX 里合法的 \ 与 .. 段，并规范化。
+  if (posixNames) return path.posix.normalize(raw);
   if (raw.includes('\\')) {
     failArg(`remote-wsl: ${method} 的 path 不得含反斜杠（那是 Windows 分隔符），收到 "${raw}"`);
   }
@@ -496,7 +502,7 @@ function readWorkspaces(cfg) {
  * @param deps.writePin        index.ts 的 `writePin()` —— `wsl_sync_version` 写 pin 的同一个
  * @param deps.webHosts        index.ts 的 `webHosts` Map（port → WebHost）—— `wsl_open_ui` 的同一个
  * @param deps.workspaceRegistry 取 host 的 `workspaceRegistry` 服务的闭包（`addWorkspace` 登记；`newSession`
- *                             用 workspaceId 时**尽力**查 path）；服务缺失 ⇒ 返回 undefined，`newSession` **跳过**
+ *                             用 workspaceId 时只校验该 id 是否存在，不读取已移除的 Workspace.path）；服务缺失 ⇒ 返回 undefined，`newSession` **跳过**
  *                             这层报告面校验（workspace not-found 由宿主 `create` 负责），不是 503/400 的来源
  * @param deps.sessionController 取 host 的 `sessionController` 服务的闭包（`newSession` 建真会话；
  *                              `create({cwd|workspaceId, agentPreset})`，契约见 `newSession` 的注释）
@@ -504,8 +510,163 @@ function readWorkspaces(cfg) {
  *                             不改真实 STATE 的前提下验证"未运行/启停"分支。**index.ts 不传**，默认走真实
  *                             `wsl.exe -l -v`（`probeDistroState()`）；生产路径不因它而变。
  */
+const HOST_DIR_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const HOST_DIR_MAX_ERROR_BYTES = 64 * 1024;
+
+/**
+ * WSL 内运行的只读目录扫描脚本。
+ * 只用 Node 内置 fs/path/os；跟随目录符号链接（坏链跳过），超过上限截断并返回真实 truncated。
+ */
+const HOST_DIR_NODE_SCRIPT = [
+  "const fs=require('node:fs'),path=require('node:path'),os=require('node:os');",
+  'const p=path.resolve(process.argv[1]);',
+  'const limit=Math.max(1,Number(process.argv[2])||1000);',
+  'let st;try{st=fs.statSync(p)}catch(e){console.error(e.code||"ENOENT");process.exit(44)}',
+  'if(!st.isDirectory()){console.error("ENOTDIR");process.exit(45)}',
+  'const names=[];',
+  'for(const e of fs.readdirSync(p,{withFileTypes:true})){',
+  ' let ok=e.isDirectory();',
+  ' if(!ok&&e.isSymbolicLink()){try{ok=fs.statSync(path.join(p,e.name)).isDirectory()}catch{}}',
+  ' if(ok)names.push(e.name);',
+  '}',
+  'names.sort((a,b)=>a<b?-1:a>b?1:0);',
+  'const truncated=names.length>limit;',
+  'const entries=names.slice(0,limit).map(name=>({name,path:path.join(p,name),hidden:name.startsWith(".")}));',
+  'process.stdout.write(JSON.stringify({path:p,home:os.homedir(),entries,truncated}));',
+].join('');
+
+/** 直接经 wsl.exe argv 执行：不写临时脚本，node 路径/脚本文本/目录路径都是独立 argv。 */
+const HOST_DIR_BASH = 'export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"; exec "$1" -e "$2" "$3" "$4"';
+
+export function buildListHostDirArgv(cfg, requested, maxEntries = HOST_DIR_MAX_ENTRIES) {
+  const distro = str(cfg && cfg.distro).trim();
+  if (!distro) throw new Error('remote-wsl: listHostDir 未解析到发行版');
+  const nodeCmd = typeof cfg.execHostNode === 'string' && cfg.execHostNode.trim() ? cfg.execHostNode.trim() : 'node';
+  return {
+    command: 'wsl.exe',
+    args: [
+      '-d', distro,
+      '--exec', 'bash', '-c', HOST_DIR_BASH,
+      'dsh-rw-list-host-dir',
+      nodeCmd,
+      HOST_DIR_NODE_SCRIPT,
+      String(requested),
+      String(Math.max(1, Number(maxEntries) || HOST_DIR_MAX_ENTRIES)),
+    ],
+  };
+}
+
+/** 把 WSL 脚本的 JSON 结果转成官方 `DirectoryBrowserListing`。 */
+export function hostDirListingOf(parsed) {
+  if (!parsed || typeof parsed.path !== 'string' || !parsed.path.startsWith('/') || !Array.isArray(parsed.entries)) return null;
+  const displayPath = path.posix.normalize(parsed.path);
+  const crumbs = [{ name: '/', path: '/', hidden: false }];
+  let crumbPath = '';
+  for (const part of displayPath.split('/').filter(Boolean)) {
+    crumbPath += '/' + part;
+    crumbs.push({ name: part, path: crumbPath, hidden: part.startsWith('.') });
+  }
+  return {
+    path: displayPath,
+    home: typeof parsed.home === 'string' ? parsed.home : '',
+    crumbs,
+    entries: parsed.entries
+      .filter((entry) => entry && typeof entry.name === 'string' && typeof entry.path === 'string')
+      .map((entry) => ({ name: entry.name, path: entry.path, hidden: entry.hidden === true || entry.name.startsWith('.') })),
+    truncated: parsed.truncated === true,
+  };
+}
+
+function runWslListDir(cfg, requested, { timeoutMs = HOST_DIR_TIMEOUT_MS, signal } = {}) {
+  const { command, args } = buildListHostDirArgv(cfg, requested);
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) {
+      resolve({ exitCode: 130, stdout: '', stderr: '', timedOut: false, aborted: true, truncated: { stdout: false, stderr: false } });
+      return;
+    }
+    let child;
+    try {
+      child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (e) {
+      resolve({ exitCode: 127, stdout: '', stderr: String(e && e.message ? e.message : e), timedOut: false, aborted: false, truncated: { stdout: false, stderr: false } });
+      return;
+    }
+    const lifecycle = activeLifecycle();
+    if (lifecycle) lifecycle.track(child);
+    const out = [];
+    const err = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let outTruncated = false;
+    let errTruncated = false;
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let timer = null;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve({
+        exitCode: typeof code === 'number' ? code : null,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        timedOut,
+        aborted,
+        truncated: { stdout: outTruncated, stderr: errTruncated },
+      });
+    };
+    const onAbort = () => {
+      if (settled) return;
+      aborted = true;
+      try { child.kill(); } catch { /* ignore */ }
+      finish(130);
+    };
+    timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      try { child.kill(); } catch { /* ignore */ }
+      finish(null);
+    }, timeoutMs);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    child.stdout.on('data', (chunk) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      const remain = HOST_DIR_MAX_OUTPUT_BYTES - outBytes;
+      if (remain <= 0) { outTruncated = true; return; }
+      if (bytes.length > remain) { out.push(bytes.subarray(0, remain)); outBytes += remain; outTruncated = true; return; }
+      out.push(bytes);
+      outBytes += bytes.length;
+    });
+    child.stderr.on('data', (chunk) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      const remain = HOST_DIR_MAX_ERROR_BYTES - errBytes;
+      if (remain <= 0) { errTruncated = true; return; }
+      if (bytes.length > remain) { err.push(bytes.subarray(0, remain)); errBytes += remain; errTruncated = true; return; }
+      err.push(bytes);
+      errBytes += bytes.length;
+    });
+    child.on('error', (e) => {
+      if (settled) return;
+      const message = Buffer.from(String(e && e.message ? e.message : e), 'utf8');
+      if (errBytes < HOST_DIR_MAX_ERROR_BYTES) err.push(message.subarray(0, HOST_DIR_MAX_ERROR_BYTES - errBytes));
+      finish(127);
+    });
+    child.on('close', (code) => finish(code));
+  });
+}
+
 export function createExplorerHandlers(deps) {
   const cfg = deps.config;
+  // 常驻 WSL 列目录 helper：首次冷启动后每层目录走 JSON 行协议（几十 ms），不再每点一次都重起
+  // wsl.exe + node；helper 异常时 listHostDir 会回退到下面的 runWslListDir 单次路径。
+  const hostDirLister = createHostDirLister({
+    timeoutMs: HOST_DIR_TIMEOUT_MS,
+    track: (child) => {
+      const lifecycle = activeLifecycle();
+      if (lifecycle) lifecycle.track(child);
+    },
+  });
   /** 供 explorer 走守护的原生 fs 调用（ext4 listDir 等；免宿主 9P）。按 distro 缓存。 */
   /** 身份 → 宿主 wire（UNC）；含反斜杠等无法在 Windows 侧无歧义表达时报错，绝不生成错路径。 */
   const wireFor = (distro, linuxPath, hint) => {
@@ -656,18 +817,18 @@ export function createExplorerHandlers(deps) {
    * UNC 形式（`\\wsl.localhost\<distro>\...` 或 `\\wsl$\...`）先反解出 distro 与 Linux 路径；
    * 其余按原约定校验必须是 WSL 绝对路径。显式 `args.distro` 与 UNC 里的发行版不一致时报错（不猜、不静默换）。
    */
-  async function resolveTarget(args, method) {
+async function resolveTarget(args, method, pathOptions = undefined) {
     const parsed = parseWslUncPath(args?.path);
     if (parsed === null) {
       const distro = await resolveDistro(args);
-      return { distro, path: assertSafeWslPath(args?.path, method) };
+      return { distro, path: assertSafeWslPath(args?.path, method, pathOptions) };
     }
     const explicit = str(args?.distro).trim();
     if (explicit.length > 0 && explicit !== parsed.distro) {
       failArg(`remote-wsl: ${method} 的 path 属于发行版 "${parsed.distro}"，但 distro 参数写的是 "${explicit}"`);
     }
     const distro = await resolveDistro({ distro: parsed.distro });
-    return { distro, path: assertSafeWslPath(parsed.linuxPath, method) };
+    return { distro, path: assertSafeWslPath(parsed.linuxPath, method, pathOptions) };
   }
 
   /**
@@ -870,9 +1031,10 @@ export function createExplorerHandlers(deps) {
     // 见 {@link snapshotWebHosts} / {@link redactUrlToken}（纯函数，可单测）。
     const webHosts = snapshotWebHosts(deps.webHosts);
 
+    const execReg = execHostRegistrationOf(cfgFor(distro));
     return {
       distros,
-      target: { distro, wslHome: eff.wslHome, cwd: eff.cwd },
+      target: { distro, wslHome: eff.wslHome, cwd: eff.cwd, execHostHandle: execReg ? execReg.handle : null },
       daemon,
       drift,
       workspaces: readWorkspaces(eff),
@@ -1086,6 +1248,62 @@ export function createExplorerHandlers(deps) {
   }
 
   /**
+   * `explorer.listHostDir({path, distro?})` —— 只读列一层 WSL 目录（主机工作台官方目录对话框的数据源）。
+   *
+   * 直接经 wsl.exe argv 在目标发行版内执行 Node 只读扫描：不写临时脚本、不启动常驻守护、
+   * 不依赖 execHosts 服务；发行版空闲停机时 wsl.exe 会自动拉起后读取。符号链接目录也列出，
+   * 超过 1000 项截断并如实标记 truncated；返回官方 DirectoryBrowserListing。
+   */
+  async function listHostDir(args, controls = {}) {
+    const { distro, path: requested } = await resolveTarget(args, 'explorer.listHostDir', { posixNames: true });
+    const eff = cfgFor(distro);
+    const signal = controls && controls.signal;
+    // 快路径：常驻 helper（首次冷启动约 0.5s，之后每层几十 ms）。
+    const fast = await hostDirLister.list(eff, requested, {
+      signal,
+      timeoutMs: HOST_DIR_TIMEOUT_MS,
+      limit: HOST_DIR_MAX_ENTRIES,
+    });
+    if (fast.ok) {
+      const listing = hostDirListingOf(fast.raw);
+      if (!listing) failUnavailable(`remote-wsl: 列 WSL 目录失败（${requested}）：返回格式无效`);
+      return listing;
+    }
+    if (fast.reason === 'aborted') failUnavailable(`remote-wsl: 列 WSL 目录已取消（${requested}）`);
+    if (fast.reason === 'timeout') failUnavailable(`remote-wsl: 列 WSL 目录超时（${requested}，${HOST_DIR_TIMEOUT_MS}ms）`);
+    if (fast.reason === 'notfound') {
+      failNotFound(`remote-wsl: 列目录失败：路径 ${requested} 不存在或不是目录（${fast.detail || 'ENOENT'}）`);
+    }
+    if (fast.reason === 'error') {
+      failUnavailable(`remote-wsl: 列 WSL 目录失败（${requested}）：${String(fast.detail || '未知错误').slice(0, 2000)}`);
+    }
+    // reason === 'helper'：常驻通道没起来/中途退出 ⇒ 回退到原来的单次 wsl.exe 路径（保留完整报错语义）。
+    const run = await runWslListDir(eff, requested, {
+      timeoutMs: HOST_DIR_TIMEOUT_MS,
+      signal,
+    });
+    if (run.aborted) failUnavailable(`remote-wsl: 列 WSL 目录已取消（${requested}）`);
+    if (run.timedOut) failUnavailable(`remote-wsl: 列 WSL 目录超时（${requested}，${HOST_DIR_TIMEOUT_MS}ms）`);
+    if (run.exitCode !== 0) {
+      const detail = (String(run.stderr || run.stdout || '').trim() || (run.exitCode === null ? '退出码未知' : `exit ${run.exitCode}`)).slice(0, 2000);
+      if (/ENOENT|ENOTDIR/.test(detail)) {
+        failNotFound(`remote-wsl: 列目录失败：路径 ${requested} 不存在或不是目录（${detail}）`);
+      }
+      failUnavailable(`remote-wsl: 列 WSL 目录失败（${requested}）：${detail}`);
+    }
+    if (run.truncated.stdout) failUnavailable(`remote-wsl: 列 WSL 目录失败（${requested}）：输出超过安全上限`);
+    let parsed;
+    try {
+      parsed = JSON.parse(String(run.stdout || '').trim());
+    } catch (_error) {
+      failUnavailable(`remote-wsl: 列 WSL 目录失败（${requested}）：返回格式无效`);
+    }
+    const listing = hostDirListingOf(parsed);
+    if (!listing) failUnavailable(`remote-wsl: 列 WSL 目录失败（${requested}）：返回格式无效`);
+    return listing;
+  }
+
+  /**
    * `explorer.listDir({path})` —— 给面板目录浏览器（A3）列**一层**目录。
    *
    * 纪律（lead 2026-10-12 裁决 + 设计稿 §7）：
@@ -1200,11 +1418,12 @@ export function createExplorerHandlers(deps) {
  *
  * 旧路线的 WSL agent preset 已移除；新架构下：
  *   1. sessionController.create({cwd|workspaceId}) 创建标准 preset 会话（官方 standard 工具原生支持 exec-host）；
- *   2. 通过官方 toolExecHosts.set(session, {host, cwd}) 记录本插件的 WSL 执行主机和发行版内目录；
+ *   2. 通过官方 execHostPolicy.setAllowedHosts(session, [{kind:'exec-host', id, cwd}]) 记录该会话可用的主机，
+ *      再 await execHostPolicy.setCurrentHost(agent, host) 选中本插件的 WSL 执行主机和发行版内目录；
  *      这一步会先在 WSL 主机上校验目录并写 workspace-root/change，失败必须明确报错，不能谎称已切换；
  *   3. 之后该会话的 read/write/edit/apply_patch/grep/glob/bash 全部由官方 exec-host 在 WSL 内执行。
  *
- * 失败透明：没有 toolExecHosts（未装 exec-host bundle）或主机未注册 ⇒ 在创建会话前就报不可用；
+ * 失败透明：没有 execHostPolicy（未装 exec-host bundle）或主机未注册 ⇒ 在创建会话前就报不可用；
  * 会话创建后主机选择失败 ⇒ 报错带上已创建的 sessionId（该会话保持本机，不会假装成功）。
  */
 async function newSession(args) {
@@ -1214,17 +1433,18 @@ async function newSession(args) {
   if (!ctl || typeof ctl.create !== 'function') {
     failNoSession('remote-wsl: 宿主没有 sessionController 服务（当前 profile 不是 Web 应用？）⇒ 无法创建 DSH 会话');
   }
-  const service = typeof deps.toolExecHosts === 'function' ? deps.toolExecHosts() : undefined;
-  if (!service || typeof service.set !== 'function') {
-    failUnavailable('remote-wsl: 宿主没有 toolExecHosts 服务 ⇒ 无法把会话切到 WSL 执行主机；请启用 DSH exec-host bundle（@deepseek-ai/dsh-client-ui-exec-host）');
+  const policy = typeof deps.execHostPolicy === 'function' ? deps.execHostPolicy() : undefined;
+  if (!policy || typeof policy.setAllowedHosts !== 'function' || typeof policy.setCurrentHost !== 'function') {
+    failUnavailable('remote-wsl: 宿主没有 execHostPolicy 服务 ⇒ 无法把会话切到 WSL 执行主机；请启用 DSH exec-host bundle（@deepseek-ai/dsh-client-ui-exec-host）');
   }
   const registration = execHostRegistrationOf(cfgFor(distro));
   if (!registration) {
     failUnavailable('remote-wsl: execHost 已关闭或发行版未配置 ⇒ 没有可选的 WSL 执行主机（检查 execHost / distro 配置）');
   }
-  if (typeof service.hosts === 'function') {
-    const hosts = service.hosts();
-    if (Array.isArray(hosts) && !hosts.some((h) => h && h.handle === registration.handle)) {
+  const hostRegistry = typeof deps.execHosts === 'function' ? deps.execHosts() : undefined;
+  if (hostRegistry && typeof hostRegistry.list === 'function') {
+    const hosts = hostRegistry.list();
+    if (Array.isArray(hosts) && !hosts.some((h) => h && String(h.handle) === registration.handle)) {
       failUnavailable(
         `remote-wsl: 执行主机 ${registration.handle} 未在宿主注册（execHosts 不可用或注册失败）⇒ 请检查 DSH 启动日志后重启`,
       );
@@ -1234,7 +1454,8 @@ async function newSession(args) {
   const workspaceId = str(args?.workspaceId).trim();
   let cwd = uncPath;
   if (workspaceId) {
-    // 只做报告面的校验（拿 workspace.path 当 cwd 回给面板）；真正的 not-found 由宿主 create 负责。
+    // 只做存在性校验：DSH 0.4 的 Workspace 由 environment 持有目录，已移除 Workspace.path；
+    // 真正的 cwd 由宿主按 workspaceId 解析，这里不再读取已移除的字段。
     const registry = typeof deps.workspaceRegistry === 'function' ? deps.workspaceRegistry() : undefined;
     const found = registry && typeof registry.get === 'function' ? await Promise.resolve(registry.get(workspaceId)) : undefined;
     if (registry && typeof registry.get === 'function' && found === undefined) {
@@ -1243,7 +1464,6 @@ async function newSession(args) {
           `（先调 explorer.addWorkspace 登记该路径，或不要传 workspaceId）`,
       );
     }
-    cwd = str(found?.path) || uncPath;
   }
   const base = workspaceId ? { workspaceId } : { cwd };
 
@@ -1265,15 +1485,23 @@ async function newSession(args) {
       `remote-wsl: 会话 ${sessionId} 已创建，但读取会话对象失败：${String(e && e.message ? e.message : e)}`,
     );
   }
-  const session = resolved?.agent?.session;
+  const agent = resolved?.agent;
+  const session = agent?.session;
   if (!session) {
     failUnavailable(`remote-wsl: 会话 ${sessionId} 已创建，但拿不到会话对象（sessionController.resolveAgent 不可用或返回错误）`);
   }
 
-  let committed;
+  const hostTarget = { kind: 'exec-host', id: registration.handle, cwd: path };
   try {
-    committed = await service.set(session, { host: registration.handle, cwd: path });
+    policy.setAllowedHosts(session, [hostTarget]);
+    await policy.setCurrentHost(agent, hostTarget);
   } catch (e) {
+    // 允许列表先写了 WSL 而当前主机没切过去时，恢复本机可用，避免会话既不在 WSL 又不能在本机调工具。
+    try {
+      policy.setAllowedHosts(session, [{ kind: 'local' }]);
+    } catch {
+      /* 回滚只是尽力而为；真正原因在下面的报错里 */
+    }
     failUnavailable(
       `remote-wsl: 会话 ${sessionId} 已创建，但选择执行主机 ${registration.handle}（${path}）失败，会话保持在本机：` +
         String(e && e.message ? e.message : e),
@@ -1291,9 +1519,9 @@ async function newSession(args) {
     ...(workspaceId ? { workspaceId } : {}),
     hostRequested: registration.handle,
     hostApplied: true,
-    host: committed.host,
+    host: registration.handle,
     hostDisplayName: registration.displayName,
-    hostCwd: committed.cwd,
+    hostCwd: path,
   };
 }
   /**
@@ -1568,6 +1796,7 @@ async function newSession(args) {
     'explorer.daemon': daemonAction,
     'explorer.fixPin': fixPin,
     'explorer.listDir': listDir,
+    'explorer.listHostDir': listHostDir,
     'explorer.addWorkspace': addWorkspace,
     'explorer.newSession': newSession,
     'explorer.openExternal': openExternal,
@@ -1704,8 +1933,11 @@ export function createExplorerHttpAdapter(webServer, handlers) {
         return;
       }
 
+      const abort = new AbortController();
+      const onClose = () => { if (!res || !res.writableEnded) abort.abort(); };
+      if (res && typeof res.on === 'function') res.on('close', onClose);
       try {
-        const result = await handler(args);
+        const result = await handler(args, { signal: abort.signal });
         sendJson(res, 200, { ok: true, result });
       } catch (e) {
         // (e) 只回 message + 机器可读 code + detail + reason，不回显请求体 / headers / 任何凭据、不带栈。
@@ -1718,6 +1950,8 @@ export function createExplorerHttpAdapter(webServer, handlers) {
         const detail = typeof e?.detail === 'string' && e.detail.length > 0 ? e.detail : null;
         const reason = typeof e?.reason === 'string' && e.reason.length > 0 ? e.reason : null;
         sendJson(res, STATUS_BY_CODE[code] ?? 500, { ok: false, error: e?.message ?? String(e), code: code || 'E_UNKNOWN', detail, reason });
+      } finally {
+        if (res && typeof res.off === 'function') res.off('close', onClose);
       }
     },
   });

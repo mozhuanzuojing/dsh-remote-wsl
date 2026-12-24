@@ -2,8 +2,9 @@
  * dsh-remote-wsl / host-route —— 启动空白 UNC 会话自动选 WSL 执行主机。
  *
  * 旧 world-route 用 WSL agent preset 把会话切进"WSL 世界"；那条路线已移除。
- * 新架构的唯一路由面是官方 exec-host：新建空白会话的 cwd 若落在本发行版的 UNC 路径，
- * 且会话尚未记录执行主机选择，就用官方 `toolExecHosts.set()` 选本插件的 WSL 主机。
+ * 新架构的唯一路由面是官方 exec-host：
+ *   ctx.execHostPolicy.setAllowedHosts(session, [host]) 记录该会话可用的主机，
+ *   await ctx.execHostPolicy.setCurrentHost(agent, host) 选中本插件的 WSL 主机。
  * 之后的文件/搜索/bash 由官方工具经 exec-host 路由，不再有路径级判断或两套 provider。
  *
  * 失败写 startup.log（桌面 GUI 可见）、不抛：自动选主机是便利，不是会话成立的前提；手动选主机仍可用。
@@ -26,7 +27,7 @@ export const inject = [];
  * @param facts.cwd - 会话 cwd（应为 UNC 路径）
  * @param facts.hasSelection - 会话是否已经记录执行主机选择（有 ⇒ 尊重现状）
  * @param facts.sessionPreset - 会话 header 里的 preset（仅用于识别需要迁移的旧 wsl/wsl-* 会话；不阻止选主机）
- * @param facts.blank - 会话是否还没有任何 turn（重启后恢复的空白 UNC 会话也要能自动选主机）
+ * @param facts.blank - 会话是否还没有任何 turn（重启后恢复的空白 UNC 会话也要能自动选）
  * @param facts.registeredHosts - 宿主当前注册的执行主机 handle 列表
  * @param facts.handle - 本插件的 WSL 执行主机 handle
  * @param facts.distro - 本插件配置的发行版
@@ -61,6 +62,20 @@ export function decideHostRoute(facts) {
   return { route: true, handle, cwd: unc.linuxPath, reason: `cwd 是 UNC 路径，自动选 WSL 执行主机 ${handle}` };
 }
 
+function serviceOf(child, key) {
+  try {
+    const value = typeof child?.get === 'function' ? child.get(key) : undefined;
+    if (value !== undefined) return value;
+  } catch {
+    /* 退回属性访问 */
+  }
+  try {
+    return child?.[key];
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 挂上主机自动选择。
  * @param ctx - cordis 上下文（需 `inject` / `on` / `get`）
@@ -74,38 +89,44 @@ export function apply(ctx, rawConfig = {}, options = {}) {
   if (typeof ctx?.inject !== 'function') return;
   const log = typeof options?.log === 'function' ? options.log : (message) => logStartup(`remote-wsl: ${message}`);
 
-  ctx.inject(['toolExecHosts', 'agents'], (child) => {
-    const get = (key) => (typeof child?.get === 'function' ? child.get(key) : undefined);
+  ctx.inject(['execHostPolicy', 'execHosts', 'agents'], (child) => {
+    const get = (key) => serviceOf(child, key);
     child.on('agent/created', async (payload) => {
       try {
         const agent = payload?.agent;
-        const service = get('toolExecHosts');
-        if (!agent || !service || typeof service.set !== 'function') return;
+        const policy = get('execHostPolicy');
+        const registry = get('execHosts');
+        if (!agent
+          || !policy
+          || typeof policy.currentHost !== 'function'
+          || typeof policy.setAllowedHosts !== 'function'
+          || typeof policy.setCurrentHost !== 'function') return;
         const session = agent.session;
         if (!session) return;
         const header = session.header;
         if (!header) return;
-        // 已选过主机：尊重现状（子会话也一样）。
-        if (typeof service.selectionOf === 'function' && service.selectionOf(session) !== undefined) return;
+        // 已经选过执行主机：尊重现状（子会话也一样）。
+        const current = policy.currentHost(session);
+        if (current && current.kind === 'exec-host') return;
 
         const agentsService = get('agents');
-        // 子 Agent / workflow 子会话：官方创建时 source 仍是 startup，但官方 tool-exec-host 不会继承父会话的主机选择。
-        // 这里显式读取父会话的 toolExecHosts 选择，用同一 host/cwd 设置子会话；这覆盖父会话手工选 WSL、
-        // 而 header.cwd 仍是 Windows 本地路径的情况。父会话未选主机或选了别的 host 时不接管，继续走下面的 UNC 自动选主机。
-        let inherited;
+        // 子 Agent / workflow 子会话：官方创建时 source 仍是 startup，但官方 exec-host 不会继承父会话的主机选择。
+        // 这里显式读取父会话的当前主机，用同一 host/cwd 设置子会话；这覆盖父会话手工选 WSL、
+        // 而 header.cwd 仍是 Windows 本地路径的情况。父会话未选执行主机或选了别的 host 时不接管，
+        // 继续走下面的 UNC 自动选主机。
+        let inherited = null;
         let parentChoseOtherHost = false;
         if (
           String(header.origin ?? '') === 'subagent' &&
           typeof header.parentSession === 'string' &&
-          header.parentSession.length > 0 &&
-          typeof service.selectionOf === 'function'
+          header.parentSession.length > 0
         ) {
           try {
             let parentSession =
               typeof agentsService?.get === 'function' ? agentsService.get(header.parentSession)?.session : undefined;
             if (!parentSession && typeof get('sessions')?.get === 'function') parentSession = get('sessions').get(header.parentSession);
-            let parentSelection = parentSession ? service.selectionOf(parentSession) : undefined;
-            if (!parentSelection) {
+            let parentHost = parentSession ? policy.currentHost(parentSession) : undefined;
+            if (!parentHost || parentHost.kind !== 'exec-host') {
               // 父会话不在活表（例如重启后恢复的 workflow/subagent）：从持久化 header 的投影缓存
               // 读取 workingDirectoryHost；没有缓存/没有选择时保持现状，不猜。
               try {
@@ -116,15 +137,15 @@ export function apply(ctx, rawConfig = {}, options = {}) {
                   const cache = stored?.header ? projections.getProjectionsFromCache(stored.header, ['workingDirectoryHost', 'workingDirectory']) : undefined;
                   const hostState = cache?.values?.workingDirectoryHost;
                   if (hostState && typeof hostState.id === 'string' && typeof hostState.cwd === 'string') {
-                    parentSelection = { host: hostState.id, cwd: hostState.cwd };
+                    parentHost = { kind: 'exec-host', id: hostState.id, cwd: hostState.cwd };
                   }
                 }
               } catch (e) {
                 log(`子会话读取持久化父会话主机选择失败：${e?.message ?? String(e)}`);
               }
             }
-            if (parentSelection) {
-              if (parentSelection.host === registration.handle) inherited = parentSelection;
+            if (parentHost && parentHost.kind === 'exec-host') {
+              if (parentHost.id === registration.handle) inherited = { id: parentHost.id, cwd: parentHost.cwd };
               else parentChoseOtherHost = true;
             }
           } catch (e) {
@@ -132,14 +153,17 @@ export function apply(ctx, rawConfig = {}, options = {}) {
           }
         }
         if (inherited) {
+          const target = { kind: 'exec-host', id: inherited.id, cwd: inherited.cwd };
           try {
-            const committed = await service.set(session, { host: inherited.host, cwd: inherited.cwd });
+            policy.setAllowedHosts(session, [target]);
+            await policy.setCurrentHost(agent, target);
             log(
               `子会话继承父会话执行主机 ⇒ 会话 ${String(agent.id)} 使用 ` +
-                `${committed?.host ?? inherited.host}，目录 ${committed?.cwd ?? inherited.cwd}`,
+                `${target.id}，目录 ${target.cwd}`,
             );
             return;
           } catch (e) {
+            try { policy.setAllowedHosts(session, [{ kind: 'local' }]); } catch { /* 下面继续尝试 UNC 路由 */ }
             log(`子会话继承父会话执行主机失败，回退 UNC 自动选主机：${e?.message ?? String(e)}`);
             // 继承提交失败：继续走下面的 UNC 自动选主机，不在半路静默停止。
           }
@@ -165,10 +189,10 @@ export function apply(ctx, rawConfig = {}, options = {}) {
 
         let registeredHosts = [];
         try {
-          const hosts = typeof service.hosts === 'function' ? service.hosts() : [];
+          const hosts = typeof registry?.list === 'function' ? registry.list() : [];
           registeredHosts = (Array.isArray(hosts) ? hosts : [])
-            .filter((h) => h && h.local !== true && typeof h.handle === 'string')
-            .map((h) => h.handle);
+            .map((h) => (h && h.handle != null ? String(h.handle) : ''))
+            .filter((h) => h.length > 0);
         } catch {
           registeredHosts = [];
         }
@@ -188,10 +212,17 @@ export function apply(ctx, rawConfig = {}, options = {}) {
           }
           return;
         }
-        const committed = await service.set(session, { host: decision.handle, cwd: decision.cwd });
+        const target = { kind: 'exec-host', id: decision.handle, cwd: decision.cwd };
+        try {
+          policy.setAllowedHosts(session, [target]);
+          await policy.setCurrentHost(agent, target);
+        } catch (e) {
+          try { policy.setAllowedHosts(session, [{ kind: 'local' }]); } catch { /* 保持原始异常 */ }
+          throw e;
+        }
         log(
           `主机自动路由 ⇒ 会话 ${String(agent.id)}（cwd=${String(header.cwd)}）使用执行主机 ` +
-            `${committed?.host ?? decision.handle}，目录 ${committed?.cwd ?? decision.cwd}`,
+            `${target.id}，目录 ${target.cwd}`,
         );
       } catch (e) {
         log(`主机自动路由失败（不影响会话，可手动选主机）：${e?.message ?? String(e)}`);
