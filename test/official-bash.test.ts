@@ -11,6 +11,7 @@ import {
   findOfficialBashModule,
   localBashDenial,
   officialBashAnchors,
+  resolveBashDenial,
 } from '../src/official-bash.ts';
 
 test('officialBashAnchors：DSH_INSTALL_DIR 优先，且去重', () => {
@@ -45,6 +46,53 @@ test('localBashDenial：仅拦截 bash + 无 exec.host；WSL 主机和其它工�
   assert.equal(localBashDenial({ name: 'bash', host: { id: 'wsl-debian-u8-1' } }), undefined);
   assert.equal(localBashDenial({ name: 'pwsh' }), undefined);
   assert.equal(localBashDenial(undefined), undefined);
+});
+
+test('localBashDenial：exec.host 缺失但会话仍选 WSL 时，不再说会话在 Windows', () => {
+  const d = localBashDenial({ name: 'bash' }, { sessionHost: 'wsl-debian', handle: 'wsl-debian' });
+  assert.ok(d);
+  assert.match(d.reason, /without exec\.host/);
+  assert.match(d.reason, /wsl-debian/);
+  assert.match(d.reason, /retry/i);
+  assert.doesNotMatch(d.reason, /This session is on the local Windows host/);
+});
+
+test('localBashDenial：会话选其它 host / 读取失败时给真实原因', () => {
+  const other = localBashDenial({ name: 'bash' }, { sessionHost: 'ssh-box', handle: 'wsl-debian' });
+  assert.ok(other);
+  assert.match(other.reason, /targets host "ssh-box"/);
+  const failed = localBashDenial({ name: 'bash' }, { lookupFailed: true, handle: 'wsl-debian' });
+  assert.ok(failed);
+  assert.match(failed.reason, /session host could not be read/);
+});
+
+test('resolveBashDenial：读取 policy 并记录拒绝日志；已带 exec.host 放行', () => {
+  const logs = [];
+  const policy = { currentHost: () => ({ kind: 'exec-host', id: 'wsl-debian', cwd: '/home/g' }) };
+  const denied = resolveBashDenial(
+    { name: 'bash', agent: { session: { id: 's1' } } },
+    { policy, handle: 'wsl-debian', log: (l) => logs.push(l) },
+  );
+  assert.ok(denied);
+  assert.match(denied.reason, /without exec\.host/);
+  assert.ok(logs.some((l) => l.includes('official bash guard 拒绝调用') && l.includes('sessionHost=wsl-debian')));
+  assert.equal(resolveBashDenial(
+    { name: 'bash', host: { id: 'wsl-debian' } },
+    { policy, handle: 'wsl-debian', log: (l) => logs.push(l) },
+  ), undefined);
+  const throwing = resolveBashDenial(
+    { name: 'bash', agent: { session: { id: 's2' } } },
+    { policy: { currentHost: () => { throw new Error('x'); } }, handle: 'wsl-debian', log: () => {} },
+  );
+  assert.ok(throwing);
+  assert.match(throwing.reason, /session host could not be read/);
+  const noPolicy = resolveBashDenial(
+    { name: 'bash', agent: { session: { id: 's3' } } },
+    { policy: undefined, handle: 'wsl-debian', log: () => {} },
+  );
+  assert.ok(noPolicy);
+  assert.match(noPolicy.reason, /session host could not be read/);
+  assert.doesNotMatch(noPolicy.reason, /This session is on the local Windows host/);
 });
 
 test('bashToolGuidance：WSL 主机提示用 bash 而非 pwsh；其它情况说明 bash 仅 WSL 可用', () => {

@@ -57,14 +57,81 @@ export function findOfficialBashModule({ anchors, resolveModule } = {}) {
 /**
  * 根工具层的 guard：本机 Windows 不允许通过我们挂载的官方 bash 调用（exec.host 未设置）。
  * 在 WSL 主机会话里 exec.host 已设置，直接放行。
+ *
+ * 注意：exec.host 缺失不一定等于“会话在本地 Windows”。执行主机插件重载/尚未就绪时，已选 WSL 的会话
+ * 也可能短暂拿到没有 exec.host 的调用；因此文案要区分真实情况，不能把内部状态缺失说成主机判定。
+ *
+ * @param exec - 工具调用上下文
+ * @param facts - { sessionHost?: string, handle?: string, lookupFailed?: boolean }
+ *   sessionHost 为会话当前选中的执行主机 handle（undefined 表示本机或未知）；lookupFailed 表示读取失败
  */
-export function localBashDenial(exec) {
+export function localBashDenial(exec, facts = {}) {
   if (!exec || exec.name !== 'bash') return undefined;
   if (exec.host !== undefined) return undefined;
+  const handle = facts?.handle ? String(facts.handle) : '';
+  const sessionHost = facts?.sessionHost ? String(facts.sessionHost) : '';
+  if (facts?.lookupFailed === true) {
+    return {
+      reason:
+        'The bash tool refused this call because exec.host was missing and the session host could not be read. ' +
+        'No command was run; retry in a moment.',
+    };
+  }
+  if (handle && sessionHost === handle) {
+    return {
+      reason:
+        `The bash tool refused this call: the session still selects WSL execution host "${handle}", but this call arrived ` +
+        'without exec.host (the execution host was not ready or was being reloaded). No command was run; retry in a moment.',
+    };
+  }
+  if (handle && sessionHost && sessionHost !== handle) {
+    return {
+      reason:
+        `The bash tool only runs on WSL execution host "${handle}", but this session targets host "${sessionHost}". ` +
+        'Use a tool that supports the current host.',
+    };
+  }
   return {
     reason:
       'The bash tool only runs on a selected WSL execution host. This session is on the local Windows host: use pwsh instead, or select the WSL · <distro> execution host for this session.',
   };
+}
+
+/**
+ * 从工具调用上下文读取会话当前主机后再判定，并把拒绝原因写入启动日志（诊断用，不影响拒绝结果）。
+ * 仅当 exec 为未被路由的 bash 时才读取 policy；已带 exec.host 或非 bash 直接放行。
+ * @param exec - 工具执行上下文（ToolExecution）
+ * @param options - { policy, handle, log }
+ */
+export function resolveBashDenial(exec, { policy, handle, log } = {}) {
+  if (!exec || exec.name !== 'bash' || exec.host !== undefined) return undefined;
+  let sessionHost;
+  let lookupFailed = false;
+  if (exec.agent) {
+    if (typeof policy?.currentHost !== 'function') {
+      lookupFailed = true;
+    } else {
+      try {
+        const current = policy.currentHost(exec.agent.session);
+        if (current && current.kind === 'exec-host' && current.id != null) sessionHost = String(current.id);
+      } catch {
+        lookupFailed = true;
+      }
+    }
+  }
+  const denial = localBashDenial(exec, { sessionHost, handle, lookupFailed });
+  if (denial && typeof log === 'function') {
+    try {
+      log(
+        `official bash guard 拒绝调用：session=${String(exec.agent?.session?.id ?? '?')} ` +
+          'exec.host=(none) ' +
+          `sessionHost=${sessionHost ?? '(local/unknown)'}${lookupFailed ? ' (lookup failed)' : ''}`,
+      );
+    } catch {
+      /* 诊断不能影响拒绝 */
+    }
+  }
+  return denial;
 }
 
 /**
@@ -78,7 +145,9 @@ export function bashToolGuidance(selection, handle, displayName) {
     return (
       `Tool calls in this session run on WSL execution host "${handle}" (${displayName || handle}), ` +
       `in directory ${JSON.stringify(selection.cwd)}. For shell commands use the official bash tool (it is routed here by exec-host). ` +
-      'Do not use pwsh for WSL commands: pwsh is local to Windows and fails here. Use wsl_exec only for plugin-specific WSL control commands.'
+      'Do not use pwsh for WSL commands: pwsh is local to Windows and fails here. ' +
+      'Tools that do not support execution hosts (for example pwsh and Windows-side MCP tools) are not available in this session. ' +
+      'Use wsl_exec only for plugin-specific WSL control commands.'
     );
   }
   return 'The bash tool is available only after this session selects a WSL execution host. On the local Windows host, use pwsh for shell commands.';
@@ -169,7 +238,11 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
       const tools = get('tools');
       if (tools && typeof tools.guard === 'function') {
         try {
-          tools.guard(localBashDenial);
+          tools.guard((exec) => resolveBashDenial(exec, {
+            policy: get('execHostPolicy'),
+            handle: registration.handle,
+            log,
+          }));
         } catch (e) {
           log(`official bash：本地 guard 安装失败（${e?.message ?? e}）`);
         }
