@@ -17,7 +17,6 @@ import {
   ensureDaemon, stopDaemon, daemonPrompt, daemonStatus, daemonSnapshot, readDaemonMeta, stateDirLinux, unc,
 } from './daemon-client.ts';
 import { withModulePrefix } from './explorer.ts';
-import { execHostRegistrationOf } from './exec-host-wsl.ts';
 import { targetProblem, configDetection, refreshAutoTarget, REDETECT_HINT, configWarnings } from './config.ts';
 import { routeMismatch } from './daemon-launch.ts';
 // T47（P0 修复，**只加这一行 import，逻辑一行未改**）：`WebHost.start()` 的脚本里有
@@ -335,6 +334,15 @@ export function registerTools(deps) {
     ctx, config, version, resolveVersion, daemonState, logDaemon, machineLine, ensureDaemonReady,
     isTransportFailure, priorSessionFor, listDistros, listDistrosAsync, getRuntime, runtimes, webHosts, ensureSwept, warmInBackground,
   } = deps;
+  // 多发行版：工具的可选 `distro` 参数 → 该发行版的配置；缺省仍是默认目标。
+  const defaultConfig = config;
+  const cfgFor = typeof deps?.cfgFor === 'function' ? deps.cfgFor : () => config;
+  const daemonStateFor = typeof deps?.daemonStateFor === 'function' ? deps.daemonStateFor : () => daemonState;
+  const registrations = Array.isArray(deps?.registrations) ? deps.registrations : [];
+  const distroParam = {
+    type: 'string',
+    description: 'WSL distro name (from `wsl -l -q`). Default: the plugin configured/auto-detected distro.',
+  };
   // A-P2-E（2026-10-28 复核补修）：会话内重新探测目标。默认走 config.refreshAutoTarget（原地更新
   // 同一个 config 对象，所有宿主侧消费方立即读到新值）；测试可注入桩替换，避免依赖本机 WSL 状态。
   const redetectTarget = typeof deps?.redetectTarget === 'function' ? deps.redetectTarget : () => refreshAutoTarget(config);
@@ -359,9 +367,9 @@ export function registerTools(deps) {
      * 收益是可测的：这条路径只发**一个** `{op:'search'}` 帧，守护在发行版里扫完整棵树；而宿主自带
      * grep 会 spawn Windows ripgrep 去 walk `\\wsl.localhost\…` 的 9P 共享（实测守护 RPC 增量 0）。
      */
-    const searchRootOf = (args, exec) => {
-      const cwd = exec?.agent?.session?.header?.cwd ?? config.cwd;
-      return resolveSearchRoot(config, args?.path, cwd);
+    const searchRootOf = (args, exec, cfg = config) => {
+      const cwd = exec?.agent?.session?.header?.cwd ?? cfg.cwd;
+      return resolveSearchRoot(cfg, args?.path, cwd);
     };
     tools.register({
       host: 'independent',
@@ -376,19 +384,22 @@ export function registerTools(deps) {
           fixed_string: { type: 'boolean', description: 'Treat the pattern as literal text (no shorthand translation).' },
           ignore_case: { type: 'boolean', description: 'Case-insensitive match (equivalent to a leading (?i)).' },
           max_matches: { type: 'integer', description: 'Cap on returned matches (default 500).' },
+          distro: distroParam,
         },
         required: ['pattern'],
       },
       output: { schema: { type: 'string' }, render: renderText },
-      execute: async (args, exec) =>
-        searchGrep(config, {
+      execute: async (args, exec) => {
+        const cfg = cfgFor(args?.distro);
+        return searchGrep(cfg, {
           pattern: args.pattern,
-          path: await searchRootOf(args, exec),
+          path: await searchRootOf(args, exec, cfg),
           fixedString: args.fixed_string === true,
           ignoreCase: args.ignore_case === true,
           maxMatches: args.max_matches,
           signal: exec?.signal,
-        }),
+        });
+      },
     });
 
     tools.register({
@@ -402,17 +413,20 @@ export function registerTools(deps) {
           pattern: { type: 'string', description: 'Glob pattern, e.g. **/*.ts or src/*.js. Required.' },
           path: { type: 'string', description: 'Root directory inside the distribution (UNC, Linux absolute, or relative to the session cwd). Defaults to the session cwd.' },
           max_results: { type: 'integer', description: 'Cap on returned paths (default 1000).' },
+          distro: distroParam,
         },
         required: ['pattern'],
       },
       output: { schema: { type: 'string' }, render: renderText },
-      execute: async (args, exec) =>
-        searchGlob(config, {
+      execute: async (args, exec) => {
+        const cfg = cfgFor(args?.distro);
+        return searchGlob(cfg, {
           pattern: args.pattern,
-          path: await searchRootOf(args, exec),
+          path: await searchRootOf(args, exec, cfg),
           maxResults: args.max_results,
           signal: exec?.signal,
-        }),
+        });
+      },
     });
 
 
@@ -431,20 +445,22 @@ export function registerTools(deps) {
         properties: {
           action: { type: 'string', description: '"list" (default) or "install".' },
           tool: { type: 'string', description: 'Tool id to install when action="install" (e.g. ast-grep, sd, bat).' },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args, exec) => {
-        const rpc = createWslRpc(config);
+        const cfg = cfgFor(args?.distro);
+        const rpc = createWslRpc(cfg);
         const action = String(args.action ?? 'list');
         if (action === 'install') {
           const id = String(args.tool ?? '').trim();
           if (!id) throw new Error('wsl_tools: action="install" requires tool="<id>"');
           if (id === 'bwrap' || id === 'bubblewrap') {
-            const res = await installBwrap(config, { signal: exec?.signal });
+            const res = await installBwrap(cfg, { signal: exec?.signal });
             return res.text;
           }
-          const r = await rpc.call('provision', '', { tools: [id], autoInstall: config.searchAutoInstall !== false }, exec?.signal);
+          const r = await rpc.call('provision', '', { tools: [id], autoInstall: cfg.searchAutoInstall !== false }, exec?.signal);
           const entry = r?.tools?.[id];
           const notes = Array.isArray(r?.notes) ? r.notes : [];
           const head = entry?.path ? `installed ${id} → ${entry.path} (${entry.source})` : `could not install ${id}`;
@@ -458,7 +474,7 @@ export function registerTools(deps) {
           rows.push(`${item.id.padEnd(12)} ${state}`);
         }
         const notes = Array.isArray(r?.notes) ? r.notes : [];
-        const bwrap = readBwrapViaUnc(config.distro, config.wslHome);
+        const bwrap = readBwrapViaUnc(cfg.distro, cfg.wslHome);
         const bwrapLine = bwrap === null
           ? '❔ bubblewrap 未探测（发行版未运行）'
           : bwrap.present
@@ -479,12 +495,14 @@ export function registerTools(deps) {
             type: 'boolean',
             description: 'Re-run target auto-detection once before diagnosing (same semantics as wsl_status redetect).',
           },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args, exec) => {
+        const cfg = cfgFor(args?.distro);
         const facts = await collectDoctorFacts(
-          { config, distro: null, redetect: args?.redetect === true, resetTarget: redetectTarget },
+          { config: cfg, distro: args?.distro ? String(args.distro) : null, redetect: args?.redetect === true, resetTarget: redetectTarget },
           {
             listDistros: async () => (listDistrosAsync ? await listDistrosAsync() : listDistros()),
             resolveVersion,
@@ -510,10 +528,12 @@ export function registerTools(deps) {
               'Use it when the target is unresolved because WSL was cold/hung at DSH startup — no DSH restart needed for host-side tools (wsl_exec / wsl_agent / wsl_status / panel). ' +
               'Explicit distro/wslHome/cwd are never overwritten. Note: the exec-host WSL registration handle/displayName are fixed at startup, so after changing the distro restart DSH to realign the host.',
           },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args, exec) => {
+        const config = cfgFor(args?.distro);
         // A-P2-E（2026-10-28 复核补修）：显式要求时先重探一次 —— 必须发生在 targetProblem() 之前，
         // 否则整段输出仍按旧的空目标跳过所有 WSL 探测。
         const redetectResult = args?.redetect === true ? redetectTarget() : null;
@@ -526,7 +546,7 @@ export function registerTools(deps) {
         // 后面的 WSL 探测一律跳过（否则会在"空发行版"上白白 spawn 一串 wsl.exe，报出无关错误）。
         const targetIssue = targetProblem(config);
         // 读**本份配置自带**的探测结论（不是"最近一次探测"）：热重载/多份配置时不会张冠李戴。
-        const detection = configDetection(config);
+        const detection = args?.distro ? null : configDetection(config);
         // F-43（2026-10-27 审查）：配置的目标发行版不在列表里时，旧实现只是"调用会失败"，状态输出不标红。
         const targetMissing = !targetIssue && Array.isArray(distros) && distros.length > 0 && !distros.includes(config.distro);
         const v = resolveVersion(config);
@@ -760,10 +780,10 @@ uname -m
                   `（上面的数量只是"已知部分"，不能读成 0）；不要据此执行 stop all，稍后重试 wsl_status`,
               ]
             : []),
-          ...(daemonState.collisions.length ? [`daemon port notes: ${daemonState.collisions.join(' | ')}`] : []),
+          ...(daemonStateFor(config).collisions.length ? [`daemon port notes: ${daemonStateFor(config).collisions.join(' | ')}`] : []),
           `resident runtimes (in-host backend only): ${[...runtimes.entries()].filter(([, r]) => !r.closed).map(([k, r]) => `${k}(turn ${r.turns})`).join(', ') || '(none)'}`,
           `web hosts: ${[...webHosts.keys()].join(', ') || '(none)'}`,
-          `exec host: ${execHostRegistrationOf(config) ? `enabled（handle=${execHostRegistrationOf(config).handle}；唯一 WSL 执行路径）` : 'disabled（execHost:false 或 distro 未配置）'}`,
+          `exec host: ${registrations.length ? `enabled（handles=${registrations.map((r) => r.handle).join(', ')}；唯一 WSL 执行路径）` : 'disabled（execHost:false 或 distro 未配置）'}`,
           `pid files in WSL /tmp: ${pidFiles}（>0 表示可能有 in-host 孤儿运行时；首次有副作用的调用会清）`,
         ].join('\n');
       },
@@ -783,10 +803,12 @@ uname -m
           command: { type: 'string', description: 'Bash command line to run inside WSL.' },
           cwd: { type: 'string', description: `Linux working directory (default ${config.cwd || '(未解析：目标未确定)'}).` },
           timeoutSec: { type: 'number', description: 'Wall-clock limit in seconds (default 120).' },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args, exec) => {
+        const config = cfgFor(args?.distro);
         const command = String(args?.command ?? '').trim();
         if (!command) throw new Error('remote-wsl: wsl_exec 需要非空 command');
         await ensureSwept();
@@ -848,10 +870,13 @@ ${command}
             type: 'string',
             description: `Linux working directory for the remote session (default ${config.cwd || '(未解析：目标未确定)'}). Takes effect when the runtime for this key is created; a reused runtime keeps its own cwd.`,
           },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args, exec) => {
+        const config = cfgFor(args?.distro);
+        const version = resolveVersion(config);
         const task = String(args?.task ?? '').trim();
         if (!task) throw new Error('remote-wsl: wsl_agent 需要非空 task');
         const key = args?.key ? String(args.key) : 'default';
@@ -859,6 +884,12 @@ ${command}
 
         // ── 逃生舱：旧形态（本宿主进程持有运行时）──────────────────────────────
         if (config.backend === 'in-host') {
+          if (config.distro !== defaultConfig.distro) {
+            throw new Error(
+              `remote-wsl: backend=in-host 只绑定默认发行版 "${String(defaultConfig.distro ?? '')}"；` +
+                `要使用 "${String(config.distro ?? '')}" 请改用 daemon 后端（默认）或切换默认 distro`,
+            );
+          }
           await ensureSwept();
           const rt = await getRuntime(key, args?.cwd ? String(args.cwd) : undefined);
           let old = null;
@@ -880,8 +911,8 @@ ${command}
         const sessionKey = `${key}\u0000${wantCwd ?? config.cwd}`;
         // 必须在 ensureDaemonReady **之前**取：守护已死时它会清掉陈元数据，
         // 之后再取就拿不到"上一次的 sessionId"，也就无法知道自己丢了上下文。
-        const priorSession = priorSessionFor(key, wantCwd);
-        let ensured = await ensureDaemonReady();
+        const priorSession = priorSessionFor(config, key, wantCwd);
+        let ensured = await ensureDaemonReady(config);
         let knownSession = priorSession;
         const notesBefore = ensured.notes ?? [];
         // 复用失败但元数据存在 ⇒ 之前那个守护（及其会话）已经不在了
@@ -902,7 +933,7 @@ ${command}
           if (isTransportFailure(r)) {
             // 语义 #10：守护不可达 ⇒ 自动起守护 + 重试**一次**（并且绝不静默换上下文）
             logDaemon(`prompt 传输失败(kind=${r.kind}) ⇒ 自动恢复守护并重试一次：${r.error ?? ''}`);
-            ensured = await ensureDaemonReady();
+            ensured = await ensureDaemonReady(config);
             recovered = true;
             r = await daemonPrompt(config, {
               port: ensured.port,
@@ -916,7 +947,7 @@ ${command}
           if (r.sessionId && knownSession && r.sessionId !== knownSession) contextReset = true;
           if (r.sessionId) {
             knownSession = r.sessionId;
-            daemonState.lastSessionByKey.set(sessionKey, r.sessionId);
+            daemonStateFor(config).lastSessionByKey.set(sessionKey, r.sessionId);
           }
           last = r;
           if (!r.ok || contextReset) break;
@@ -993,10 +1024,12 @@ ${command}
             description:
               'With action=stop: reap EVERY slot plus orphan daemons running without metadata (identity-checked via /proc/<pid>/cmdline, restricted to this plugin\'s state dir).',
           },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args) => {
+        const config = cfgFor(args?.distro);
         const action = String(args?.action ?? 'status');
         if (action === 'status') {
           // 2026-10-28（零配置·评审 B1）：目标未确定时 `daemonStatus` 只能扫出空数组，最后会给出
@@ -1131,9 +1164,10 @@ ${command}
             }
             lines.push(`⚠️ 所有远端会话的上下文随之丢失 —— "显式停止"是会话结束的三种方式之一。`);
             if (r.ok !== false) {
-              daemonState.info = null;
-              daemonState.port = null;
-              daemonState.lastSessionByKey.clear();
+              const state = daemonStateFor(config);
+              state.info = null;
+              state.port = null;
+              state.lastSessionByKey.clear();
             }
             return lines.join('\n');
           }
@@ -1157,9 +1191,10 @@ ${command}
               ...(r.error ? [`detail: ${String(r.error)}`] : []),
             ].join('\n');
           }
-          daemonState.info = null;
-          daemonState.port = null;
-          daemonState.lastSessionByKey.clear();
+          const state = daemonStateFor(config);
+          state.info = null;
+          state.port = null;
+          state.lastSessionByKey.clear();
           const reaped: any[] = Array.isArray(r.reaped) ? r.reaped : [];
           // F1：孤儿口径与 status 完全同源（daemonSnapshot）—— 别的槽位**有元数据的健康守护不算孤儿**
           const snap: any = await daemonSnapshot(config);
@@ -1190,8 +1225,8 @@ ${command}
         if (action !== 'start' && action !== 'restart') {
           throw new Error(`remote-wsl: wsl_daemon 不认识 action=${action}（可选 status|start|stop|restart）`);
         }
-        const r = await ensureDaemonReady({ restart: action === 'restart' });
-        if (action === 'restart') daemonState.lastSessionByKey.clear();
+        const r = await ensureDaemonReady(config, { restart: action === 'restart' });
+        if (action === 'restart') daemonStateFor(config).lastSessionByKey.clear();
         return [
           `daemon ${action}: ok port=${r.port} pid=${r.info?.daemonPid} version=${r.info?.version} reused=${r.reused === true}`,
           machineLine({
@@ -1222,27 +1257,31 @@ ${command}
           port: { type: 'number', description: `Port inside WSL (default ${config.webPort}).` },
           open: { type: 'boolean', description: 'Open an app window on Windows (default true).' },
           stop: { type: 'boolean', description: 'Stop the web host on this port instead of starting it.' },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args) => {
+        const config = cfgFor(args?.distro);
+        const version = resolveVersion(config);
         const port = Number(args?.port) || config.webPort;
+        const hostKey = `${String(config.distro ?? '')}:${port}`;
         if (!args?.stop) await ensureSwept();
         if (args?.stop) {
-          const h = webHosts.get(port);
+          const h = webHosts.get(hostKey);
           if (h) {
             await h.stop();
-            webHosts.delete(port);
+            webHosts.delete(hostKey);
           }
           await sweepOwnTempFiles(config); // 没有注册中的 host 时也清一次自己的 /tmp 一次性文件
           return `stopped web host on port ${port}`;
         }
         if (!version.version) throw new Error('remote-wsl: 无法确定 dsh 版本');
-        warmInBackground(version); // 漂移时后台预热，不阻塞 web host 启动
-        let host = webHosts.get(port);
+        warmInBackground(version, config); // 漂移时后台预热，不阻塞 web host 启动
+        let host = webHosts.get(hostKey);
         if (!host) {
           host = new WebHost({ ...config, webPort: port }, version.version, deps.lifecycle ?? null);
-          webHosts.set(port, host);
+          webHosts.set(hostKey, host);
         }
         const url = await host.start();
         const how = (args?.open ?? true) ? openAppWindow(url) : 'not-opened';
@@ -1259,10 +1298,12 @@ ${command}
         type: 'object',
         properties: {
           warm: { type: 'boolean', description: 'Also materialize that exact version in WSL (slower first time, faster later).' },
+          distro: distroParam,
         },
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args, exec) => {
+        const config = cfgFor(args?.distro);
         await ensureSwept();
         // 2026-10-28（零配置·评审 P2-1）：这是"配置 + 版本"诊断动作，没有目标时 pin 路径与预热脚本
         // 文本都无从谈起。旧路径会把内部不变量（`cfg.wslHome 为空`）漏给用户，或把 pin 写入静默变成
@@ -1270,7 +1311,7 @@ ${command}
         const syncIssue = targetProblem(config);
         if (syncIssue) return syncIssue;
         const v = resolveVersion(config);
-        warmInBackground(v); // 漂移时后台预热（与下面显式 warm 相互独立：这里不阻塞、也不改 pin）
+        warmInBackground(v, config); // 漂移时后台预热（与下面显式 warm 相互独立：这里不阻塞、也不改 pin）
         const lines = [
           `desktop version: ${v.desktopVersion ?? '(unknown)'}${v.desktopSource ? `  <- ${v.desktopSource}` : ''}`,
           `wsl pin before: ${v.pin ?? '(none)'}`,
@@ -1321,11 +1362,13 @@ ${command}
             enum: ['to-wsl', 'to-windows', 'both'],
             description: 'Which conversion(s) to report (default both).',
           },
+          distro: distroParam,
         },
         required: ['path'],
       },
       output: { schema: { type: 'string' }, render: renderText },
       execute: async (args) => {
+        const config = cfgFor(args?.distro);
         const direction = args?.direction ? String(args.direction) : 'both';
         if (direction !== 'to-wsl' && direction !== 'to-windows' && direction !== 'both') {
           throw new Error(`remote-wsl: wsl_path 不认识 direction=${direction}（可选 to-wsl|to-windows|both）`);

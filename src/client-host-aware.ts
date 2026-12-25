@@ -26,7 +26,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { officialBashAnchors } from './official-bash.ts';
-import { execHostRegistrationOf } from './exec-host-wsl.ts';
+import { execHostRegistrationsOf } from './exec-host-wsl.ts';
 import { logStartup } from './startup-log.ts';
 import { parseWslUncPath } from './unc-path.ts';
 
@@ -149,9 +149,14 @@ function joinHost(root, rel) {
  * - Windows 盘符（D:\…）→ /mnt/d/…；
  * - 已给出的 Linux 绝对路径/相对路径原样（相对路径以 hostRoot 为 cwd 交给远端）。
  */
-export function mapVisiblePathToHost(input, { visibleRoot, hostRoot, distro } = {}) {
+export function mapVisiblePathToHost(input, { visibleRoot, hostRoot, distro, aliasRoot } = {}) {
   if (typeof input !== 'string' || input.length === 0) return input;
-  const rel = relativeUnderVisible(visibleRoot, input);
+  // aliasRoot：会话切到另一发行版后，官方文件树仍从旧 workspaceRoot（scope）进入；
+  // 旧根作为别名同样映射到当前 hostRoot，避免「根路径对不上」导致读不到。
+  let rel = relativeUnderVisible(visibleRoot, input);
+  if (rel === undefined && typeof aliasRoot === 'string' && aliasRoot.length > 0) {
+    rel = relativeUnderVisible(aliasRoot, input);
+  }
   if (rel !== undefined) return rel === '' ? String(hostRoot) : joinHost(hostRoot, rel);
   const n = slash(input);
   const unc = parseWslUncPath(input);
@@ -214,8 +219,8 @@ function wrapTarget(hostTarget, mapping) {
 }
 
 /** 在可见路径与远端主机路径之间映射的最小 FileSystem 适配器（只读面 + watch 轮询）。 */
-export function createRemoteWorkspaceFs({ ops, visibleRoot, hostRoot, distro, pollMs = POLL_MS } = {}) {
-  const mapping = { visibleRoot, hostRoot, distro };
+export function createRemoteWorkspaceFs({ ops, visibleRoot, hostRoot, distro, aliasRoot, pollMs = POLL_MS } = {}) {
+  const mapping = { visibleRoot, hostRoot, distro, ...(aliasRoot ? { aliasRoot } : {}) };
   const hp = (p) => mapVisiblePathToHost(p, mapping);
   const mapOpts = (opts = {}) => ({
     ...opts,
@@ -380,8 +385,8 @@ export async function* remoteWorkspaceChanges(fs, visibleRoot, targetPath, signa
  * searchWorkspace 会经 spawnRipgrep 传入 argv=[宿主的rg路径,'--no-config',...rg 参数]；
  * 我们只取参数，用 wsl.exe --exec bash -c '...exec rg ...' 在 hostRoot 下运行。
  */
-export function createWslRipgrepSubprocess({ distro, visibleRoot, hostRoot, wslExe, spawnImpl } = {}) {
-  const mapping = { visibleRoot, hostRoot, distro };
+export function createWslRipgrepSubprocess({ distro, visibleRoot, hostRoot, aliasRoot, wslExe, spawnImpl } = {}) {
+  const mapping = { visibleRoot, hostRoot, distro, ...(aliasRoot ? { aliasRoot } : {}) };
   const spawnFn = typeof spawnImpl === 'function' ? spawnImpl : spawn;
   const exe = wslExe ?? (process.platform === 'win32' ? `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\wsl.exe` : 'wsl.exe');
   const WINDOWS_CWD = process.env.SystemRoot ?? 'C:\\Windows';
@@ -531,9 +536,12 @@ export async function resolveRemoteWorkspace({
   sessionProjections,
   handle,
   distro,
+  registrations,
 } = {}) {
   const sessionId = scope?.sessionId;
-  if (typeof sessionId !== 'string' || sessionId.length === 0 || typeof handle !== 'string' || handle.length === 0) return undefined;
+  const hasRegistrations = Array.isArray(registrations) && registrations.length > 0;
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined;
+  if (!hasRegistrations && (typeof handle !== 'string' || handle.length === 0)) return undefined;
   let host;
   let fallbackVisible;
   const session = typeof sessions?.get === 'function' ? sessions.get(sessionId) : undefined;
@@ -549,14 +557,32 @@ export async function resolveRemoteWorkspace({
     host = cache?.values?.workingDirectoryHost ?? undefined;
     fallbackVisible = cache?.values?.workingDirectory ?? header.cwd;
   }
-  if (!host || String(host.id) !== handle) return undefined;
+  if (!host) return undefined;
+  let matchedDistro;
+  if (hasRegistrations) {
+    const reg = registrations.find((r) => r && String(r.handle) === String(host.id));
+    if (!reg) return undefined;
+    matchedDistro = String(reg.distro ?? '');
+  } else {
+    if (String(host.id) !== handle) return undefined;
+    matchedDistro = String(distro ?? '');
+  }
   const hostRoot = String(host.cwd ?? '');
   if (!hostRoot.startsWith('/')) return undefined;
   const visibleRoot = typeof scope.workspaceRoot === 'string' && scope.workspaceRoot.length > 0
     ? scope.workspaceRoot
     : fallbackVisible;
   if (!visibleRoot) return undefined;
-  return { visibleRoot, hostRoot, distro: String(distro ?? '') };
+  // 会话内 `change_host` 切到另一发行版后：旧 workspaceRoot 属于原发行版，不能继续当可见根用
+  // （否则显示路径会把新发行版的目录拼在旧发行版 UNC 下）。改为当前发行版的 UNC 根，
+  // 同时把旧 workspaceRoot 记为 aliasRoot，官方文件树从旧 scope 进入仍能映射到新 hostRoot。
+  const visibleUnc = parseWslUncPath(visibleRoot);
+  if (visibleUnc && matchedDistro && String(visibleUnc.distro).toLowerCase() !== String(matchedDistro).toLowerCase()) {
+    const tail = slash(hostRoot);
+    const uncRoot = `\\\\wsl.localhost\\${matchedDistro}${tail === '/' ? '\\' : tail.replace(/\//g, '\\')}`;
+    return { visibleRoot: uncRoot, hostRoot, distro: matchedDistro, aliasRoot: visibleRoot };
+  }
+  return { visibleRoot, hostRoot, distro: matchedDistro };
 }
 
 /**
@@ -566,8 +592,9 @@ export async function resolveRemoteWorkspace({
 export function installClientHostAware(ctx, rawConfig = {}, options = {}) {
   if (!ctx || typeof ctx.inject !== 'function') return;
   const config = rawConfig ?? {};
-  const registration = execHostRegistrationOf(config);
-  if (!registration) return;
+  const externalRegistrations = Array.isArray(options.registrations);
+  const registrations = externalRegistrations ? options.registrations : execHostRegistrationsOf(config, []);
+  if (!externalRegistrations && registrations.length === 0) return;
   const log = typeof options.log === 'function' ? options.log : logStartup;
   let disposed = false;
   if (typeof ctx.effect === 'function') ctx.effect(() => () => { disposed = true; });
@@ -654,20 +681,21 @@ export function installClientHostAware(ctx, rawConfig = {}, options = {}) {
         return opsCache.get(handle);
       };
       const resolveRemote = async (scope) => {
-        const distro = String(config.distro ?? '');
         const target = await resolveRemoteWorkspace({
           scope,
           sessions,
           workingDirectory,
           sessionPersistence: get('sessionPersistence'),
           sessionProjections: get('sessionProjections'),
-          handle: registration.handle,
-          distro,
+          registrations,
         });
         if (!target) return undefined;
-        const { visibleRoot, hostRoot } = target;
-        const fs = createRemoteWorkspaceFs({ ops: opsFor(registration.handle), visibleRoot, hostRoot, distro });
-        const subprocess = createWslRipgrepSubprocess({ distro, visibleRoot, hostRoot });
+        const reg = registrations.find((r) => r && String(r.distro ?? '') === target.distro);
+        if (!reg) return undefined;
+        const handle = String(reg.handle);
+        const { visibleRoot, hostRoot, distro, aliasRoot } = target;
+        const fs = createRemoteWorkspaceFs({ ops: opsFor(handle), visibleRoot, hostRoot, distro, aliasRoot });
+        const subprocess = createWslRipgrepSubprocess({ distro, visibleRoot, hostRoot, aliasRoot });
         return { fs, subprocess, visibleRoot, hostRoot, pollMs: POLL_MS };
       };
       try {

@@ -12,7 +12,7 @@ import { createWslSession } from './wsl-session.ts';
 			if (UX !== null && UX.Button != null) {
 				return React.createElement(UX.Button, Object.assign({ variant: p.variant || "ghost", size: "sm" }, rest), p.children);
 			}
-			return React.createElement("button", Object.assign({ type: "button", className: p.className || "dsh-rw-btn" }, rest), p.icon, p.children);
+			return React.createElement("button", Object.assign({ type: "button", className: p.className || ("dsh-rw-btn" + (p.variant === "primary" ? " dsh-rw-btn--primary" : "")) }, rest), p.icon, p.children);
 		}
 
 
@@ -143,18 +143,27 @@ function renderHeader(props) {
 					body.push(
 						React.createElement(
 							"div",
-							{ key: "action", className: "dsh-rw-note" + (action.error !== null ? " dsh-rw-note--error" : ""), role: action.error !== null ? "alert" : "status" },
+							{ key: "action", className: "dsh-rw-note" + (action.error !== null ? " dsh-rw-note--error" : " dsh-rw-note--ok"), role: action.error !== null ? "alert" : "status" },
 							React.createElement(
 								"div",
-								{ className: "dsh-rw-note-text" + (action.error === null ? " dsh-rw-note-text--clamp" : ""), title: action.error === null ? action.note : undefined },
-								action.error !== null ? t("note.failure", { msg: errorText(action.error) }) : action.note,
-								action.error !== null
-									? React.createElement(
+								{ className: "dsh-rw-note-main" },
+								React.createElement("span", { className: "dsh-rw-note-icon", "aria-hidden": "true" }, icon(action.error !== null ? "error" : "check")),
+								React.createElement(
+									"div",
+									{ className: "dsh-rw-note-text" + (action.error === null ? " dsh-rw-note-text--clamp" : ""), title: action.error === null ? action.note : undefined },
+									action.error !== null ? t("note.failure", { msg: errorText(action.error) }) : action.note,
+								),
+							),
+							action.error === null
+								? null
+								: React.createElement(
+										"div",
+										{ className: "dsh-rw-error-actions" },
+										React.createElement(
 											"button",
 											{
 												type: "button",
 												className: "dsh-rw-btn",
-												style: { marginInlineStart: 8 },
 												"aria-label": t("note.retryAria"),
 												title: t("note.retryAria"),
 												onClick: () => {
@@ -163,9 +172,8 @@ function renderHeader(props) {
 												},
 											},
 											t("note.retry"),
-										)
-									: null,
-							),
+										),
+									),
 							action.detail === null
 								? null
 								: React.createElement(
@@ -189,6 +197,7 @@ function renderHeader(props) {
 						React.createElement(
 							"div",
 							{ key: "loading", className: "dsh-rw-card", role: "status", "aria-label": t("browser.loadingAria") },
+							React.createElement("div", { className: "dsh-rw-loading-head" }, React.createElement("span", { className: "dsh-rw-spinner", "aria-hidden": "true" }), React.createElement("span", { className: "dsh-rw-hint" }, slow ? t("load.readingSlow") : t("load.reading"))),
 							React.createElement(
 								"div",
 								{ className: "dsh-rw-skeleton" },
@@ -201,7 +210,6 @@ function renderHeader(props) {
 									),
 								),
 							),
-							React.createElement("div", { className: "dsh-rw-hint" }, slow ? t("load.readingSlow") : t("load.reading")),
 						),
 					);
 				}
@@ -220,13 +228,17 @@ function renderHeader(props) {
 							React.createElement("div", { className: "dsh-rw-error-body" }, errorText(state.error)),
 							React.createElement("div", { className: "dsh-rw-hint" }, state.lastSuccessAt === null ? t("error.never") : t("error.stale", { time: clock(state.lastSuccessAt) })),
 							React.createElement(
-								"button",
-								{ type: "button", className: "dsh-rw-btn", onClick: () => load({ alsoList: true, path: cwd }), "aria-label": t("error.retryAria"), title: t("error.retryAria") },
-								t("error.retry"),
+								"div",
+								{ className: "dsh-rw-error-actions" },
+								React.createElement(
+									"button",
+									{ type: "button", className: "dsh-rw-btn dsh-rw-btn--primary", onClick: () => load({ alsoList: true, path: cwd }), "aria-label": t("error.retryAria"), title: t("error.retryAria") },
+									t("error.retry"),
+								),
+								api.isTargetResolutionError(state.error)
+									? React.createElement("button", { type: "button", className: "dsh-rw-btn", onClick: () => { if (typeof onRedetectTarget === "function") onRedetectTarget(); }, "aria-label": t("error.redetect"), title: t("error.redetect") }, t("error.redetect"))
+									: null,
 							),
-							api.isTargetResolutionError(state.error)
-								? React.createElement("button", { type: "button", className: "dsh-rw-btn", style: { marginInlineStart: 8 }, onClick: () => { if (typeof onRedetectTarget === "function") onRedetectTarget(); }, "aria-label": t("error.redetect"), title: t("error.redetect") }, t("error.redetect"))
-								: null,
 						),
 					);
 				}

@@ -10,51 +10,57 @@ import React from 'react';
 				setCollapsed, setPathError, setPathInput, setShowHidden, showHidden,
 				snapshot, submitPath, t, target, totalEntries, visibleEntries, onDistroChange,
 				copyNote, onCopySession, formatIdle,
-				runDaemon, daemonKnown, daemon, activeDistro, action,
+				runDaemon, daemonKnown, daemon, activeDistro, action, switchingDistro,
 			} = props;
 
 
-			/** 多发行版时先给「WSL 目标」列表（对位 VS Code Remote Explorer 的 WSL TARGETS）：
-			 *  每行 = 状态点 + 名字 + 默认/当前徽标；点行即切换目标。单发行版不渲染这一块。 */
+			/** 多发行版「WSL 目标」常驻卡片（不再藏进默认收起的 details / 下拉）：
+			 *  每行 = 状态点 + 名字 + WSL 版本/默认/当前徽标 + 状态；点行主按钮一键切换目标。 */
 			const targetRows = distros.filter((row) => isRecord(row) && typeof row.name === "string");
 			if (factsVisible && snapshot !== null && targetRows.length > 1) {
 				const currentDistro = typeof target.distro === "string" ? target.distro : null;
+				const switching = typeof switchingDistro === "string" && switchingDistro.length > 0 ? switchingDistro : null;
 				body.push(
 					React.createElement(
-						"details",
-						{ key: "targets", className: "dsh-rw-card dsh-rw-manage", "aria-label": t("targets.title") },
+						"section",
+						{ key: "targets", className: "dsh-rw-card dsh-rw-distros", "aria-label": t("targets.title") },
 						React.createElement(
-							"summary",
-							{ className: "dsh-rw-cardhead dsh-rw-manage-summary" },
-							React.createElement("span", { className: "dsh-rw-grouptitle" }, t("targets.title")),
-							React.createElement("span", { className: "dsh-rw-hint" }, t("targets.count", { count: targetRows.length })),
+							"div",
+							{ className: "dsh-rw-distros-head" },
+							React.createElement("span", { className: "dsh-rw-distros-icon", "aria-hidden": "true" }, icon("monitor")),
+							React.createElement("span", { className: "dsh-rw-distros-title" }, t("targets.title")),
+							React.createElement("span", { className: "dsh-rw-badge" }, t("targets.count", { count: targetRows.length })),
 							React.createElement("span", { className: "dsh-rw-spacer" }),
-							React.createElement("span", { className: "dsh-rw-hint" }, t("targets.manageHint")),
+							React.createElement(
+								"button",
+								{ type: "button", className: "dsh-rw-link dsh-rw-distros-rescan", onClick: () => { if (typeof onRescan === "function") onRescan(); }, title: t("targets.rescanTitle"), "aria-label": t("targets.rescanTitle") },
+								icon("refresh"),
+								React.createElement("span", null, t("targets.rescan")),
+							),
 						),
 						React.createElement(
 							"div",
-							{ className: "dsh-rw-cardhead dsh-rw-manage-actions" },
-							React.createElement("span", { className: "dsh-rw-spacer" }),
-							React.createElement("button", { type: "button", className: "dsh-rw-link", onClick: () => { if (typeof onRescan === "function") onRescan(); }, title: t("targets.rescanTitle") }, t("targets.rescan")),
+							{ className: "dsh-rw-distros-sub" },
+							switching !== null ? t("targets.switching") : t("targets.subtitle"),
 						),
 						React.createElement(
 							"div",
-							{ role: "list" },
+							{ role: "list", className: "dsh-rw-distrolist" },
 							targetRows.length === 0
-								? // ★ F-39：空态 —— `empty.noDistros*` 两条文案此前是**死键**（从未渲染）
-									React.createElement("div", { className: "dsh-rw-hint" }, t(Array.isArray(snapshot.distros) ? "empty.noDistros" : "empty.noDistrosField"))
+								? React.createElement("div", { className: "dsh-rw-hint" }, t(Array.isArray(snapshot.distros) ? "empty.noDistros" : "empty.noDistrosField"))
 								: targetRows.map((row) => {
 									const active = row.name === currentDistro;
-									const recents = (recent && (recent[row.name] || recent["*"])) || [];
+									const isSwitchingRow = switching === row.name;
 									const switchTo = () => { if (!active && row.version !== 1 && typeof onDistroChange === "function") onDistroChange(row.name); };
-									const rowNode = React.createElement(
+									const badges = [
+										row.version === 1 || row.version === 2 ? React.createElement("span", { key: "ver", className: "dsh-rw-badge dsh-rw-badge--ver" }, t("targets.wslVersion", { version: row.version })) : null,
+										row.version === 1 ? React.createElement("span", { key: "w1", className: "dsh-rw-badge dsh-rw-badge--warn" }, t("targets.wsl1Only")) : null,
+										row.default === true ? React.createElement("span", { key: "def", className: "dsh-rw-badge" }, t("targets.default")) : null,
+										active ? React.createElement("span", { key: "cur", className: "dsh-rw-badge dsh-rw-badge--on" }, t("targets.current")) : null,
+									].filter((node) => node !== null);
+									return React.createElement(
 										"div",
-										{ key: "target:" + row.name, role: "listitem", className: "dsh-rw-target" + (active ? " dsh-rw-target--on" : "") + (row.version === 1 ? " dsh-rw-target--unsupported" : ""), "aria-current": active ? "true" : undefined },
-										// ★ F-35（task-8，P1）：行内**主操作改成原生 button** ——
-										//   · 鼠标：整行（除行尾两个小动作）可点；改前行根本没有 onClick，点了没反应；
-										//   · 键盘：Tab 可达 + Enter/Space 原生激活（改前行无 tabIndex ⇒ 键盘完全切不了发行版）；
-										//   · `aria-pressed` 表达"这是当前目标"；行本身仍是 listitem —— 里面还有"设为默认/停止"
-										//     两个按钮，不能把整行做成 button（按钮里嵌按钮是非法 ARIA，也是原来死锁的根因）。
+										{ key: "target:" + row.name, role: "listitem", className: "dsh-rw-target" + (active ? " dsh-rw-target--on" : "") + (isSwitchingRow ? " dsh-rw-target--switching" : "") + (row.version === 1 ? " dsh-rw-target--unsupported" : ""), "aria-current": active ? "true" : undefined },
 										React.createElement(
 											"button",
 											{
@@ -68,11 +74,8 @@ import React from 'react';
 											},
 											React.createElement(StatusDot, { kind: row.reachable === true ? "running" : "stopped" }),
 											React.createElement("span", { className: "dsh-rw-targetname", dir: "ltr" }, row.name),
-											row.version === 1 || row.version === 2 ? React.createElement("span", { className: "dsh-rw-badge" }, t("targets.wslVersion", { version: row.version })) : null,
-											row.version === 1 ? React.createElement("span", { className: "dsh-rw-badge dsh-rw-badge--warn" }, t("targets.wsl1Only")) : null,
-											row.default === true ? React.createElement("span", { className: "dsh-rw-badge" }, t("targets.default")) : null,
-											active ? React.createElement("span", { className: "dsh-rw-badge dsh-rw-badge--on" }, t("targets.current")) : null,
-											React.createElement("span", { className: "dsh-rw-targetstate" }, row.reachable === true ? t("targets.running") : t("targets.stopped")),
+											badges.length > 0 ? React.createElement("span", { className: "dsh-rw-targetbadges" }, badges) : null,
+											React.createElement("span", { className: "dsh-rw-targetstate" }, isSwitchingRow ? t("targets.switching") : row.reachable === true ? t("targets.running") : t("targets.stopped")),
 										),
 										row.version === 1 ? null : React.createElement(
 											"span",
@@ -81,24 +84,6 @@ import React from 'react';
 											React.createElement("button", { type: "button", className: "dsh-rw-link dsh-rw-link--danger", onClick: () => { if (typeof onStopTarget === "function") onStopTarget(row.name); } }, t("targets.stop")),
 										),
 									);
-									const children = [rowNode];
-									if (recents.length) {
-										children.push(
-											React.createElement(
-												"div",
-												{ key: "rec:" + row.name, className: "dsh-rw-folders" },
-												recents.slice(0, 3).map((path) =>
-													React.createElement(
-														"button",
-														{ key: "f:" + path, type: "button", className: "dsh-rw-folder", title: path, "aria-label": t("browser.crumbJump", { path }), onClick: () => (active ? jumpTo(path) : switchTo()) },
-														icon("folder"),
-														React.createElement("span", { className: "dsh-rw-folder-name", dir: "ltr" }, String(path)),
-													),
-												),
-											),
-										);
-									}
-									return React.createElement(React.Fragment, { key: "targetwrap:" + row.name }, children);
 								}),
 						),
 					),

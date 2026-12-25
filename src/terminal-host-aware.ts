@@ -11,7 +11,7 @@
  *
  * @module dsh-remote-wsl/terminal-host-aware
  */
-import { execHostRegistrationOf } from './exec-host-wsl.ts';
+import { execHostRegistrationsOf } from './exec-host-wsl.ts';
 import { logStartup } from './startup-log.ts';
 import { WSL_TERMINAL_CONTEXT } from './terminal-context.ts';
 
@@ -69,7 +69,10 @@ export function wrapTerminalController(service, hostOfAgent, { log } = {}) {
     if (shell === undefined) throw new Error('Selected shell is not available in this execution environment');
     return {
       argv: [shell.path, ...shell.args],
-      env: { DSH_SESSION_ID: agent.id, [WSL_TERMINAL_CONTEXT]: { cwd: host.cwd, shellPath: shell.path } },
+      env: {
+        DSH_SESSION_ID: agent.id,
+        [WSL_TERMINAL_CONTEXT]: { cwd: host.cwd, shellPath: shell.path, ...(host.distro ? { distro: host.distro } : {}) },
+      },
       info: {
         id: request.id,
         shell: cloneShell(shell),
@@ -105,7 +108,7 @@ export function wrapTerminalController(service, hostOfAgent, { log } = {}) {
     const env = {
       ...(request?.env ?? {}),
       DSH_SESSION_ID: agent.id,
-      [WSL_TERMINAL_CONTEXT]: { cwd: host.cwd, shellPath: shell.path },
+      [WSL_TERMINAL_CONTEXT]: { cwd: host.cwd, shellPath: shell.path, ...(host.distro ? { distro: host.distro } : {}) },
     };
     return {
       argv: [shell.path, ...shell.args],
@@ -163,8 +166,14 @@ function safeHostOf(hostOfAgent, agent, warn) {
  */
 export function installTerminalHostAware(ctx, rawConfig = {}, options = {}) {
   if (!ctx || typeof ctx.inject !== 'function') return;
-  const registration = execHostRegistrationOf(rawConfig ?? {});
-  if (!registration) return;
+  const externalRegistrations = Array.isArray(options.registrations);
+  const registrations = externalRegistrations ? options.registrations : execHostRegistrationsOf(rawConfig ?? {}, []);
+  if (!externalRegistrations && registrations.length === 0) return;
+  // 共享数组会随异步发现追加新发行版：每次按当前 handle 现查。
+  const distroOfHandle = (id) => {
+    const reg = registrations.find((r) => r && String(r.handle) === String(id));
+    return reg ? String(reg.distro ?? '') : '';
+  };
   const log = typeof options.log === 'function' ? options.log : logStartup;
   let disposed = false;
   if (typeof ctx.effect === 'function') ctx.effect(() => () => { disposed = true; });
@@ -178,8 +187,9 @@ export function installTerminalHostAware(ctx, rawConfig = {}, options = {}) {
       const session = agent?.session;
       if (!session) return undefined;
       const host = workingDirectory.host(session);
-      if (!host || host.id !== registration.handle) return undefined;
-      return { cwd: String(host.cwd ?? '') };
+      const distro = host ? distroOfHandle(host.id) : '';
+      if (!distro) return undefined;
+      return { cwd: String(host.cwd ?? ''), distro };
     };
     try {
       const restore = wrapTerminalController(service, hostOfAgent, { log });

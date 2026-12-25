@@ -410,7 +410,7 @@ import React from 'react';
 						daemonDown
 							? React.createElement(
 									"button",
-									{ type: "button", className: "dsh-rw-btn", disabled: starting === true, onClick: startDaemon, "aria-label": t("browser.startDaemonAria"), title: t("browser.startDaemonAria") },
+									{ type: "button", className: "dsh-rw-btn dsh-rw-btn--primary", disabled: starting === true, onClick: startDaemon, "aria-label": t("browser.startDaemonAria"), title: t("browser.startDaemonAria") },
 									starting === true ? t("status.startBusy") : t("status.start"),
 								)
 							: null,

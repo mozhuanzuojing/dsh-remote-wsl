@@ -318,7 +318,8 @@ function endedFor(handle) {
  * @param {()=>string} [options.cwdFactory]
  */
 export function createExecHostWslTransport(options = {}) {
-  const { cfg, subprocess } = options;
+  const { subprocess } = options;
+  let cfg = options.cfg;
   if (!cfg || !subprocess || typeof subprocess.spawn !== 'function' || typeof subprocess.resolveExecutable !== 'function') {
     throw wslError('exec-host-wsl: 需要 subprocess 服务（resolveExecutable + spawn）', 'EXEC_HOST_WSL_UNAVAILABLE');
   }
@@ -382,6 +383,12 @@ export function createExecHostWslTransport(options = {}) {
   }
 
   async function prepare(signal) {
+    // 多发行版：注册时可能还不知道非默认发行版的 `wslHome`（探测会拉起发行版），
+    // 所以在首次连接（open）时才解析；resolveCfg 抛错/返回空家目录都让这次连接明确失败。
+    if (typeof options.resolveCfg === 'function') {
+      const resolved = await options.resolveCfg(signal);
+      if (resolved) cfg = resolved;
+    }
     if (!daemon) {
       daemon = findExecHostDaemon({ anchors: options.anchors });
       if (!daemon) {
@@ -534,6 +541,46 @@ export function execHostRegistrationOf(cfg) {
 }
 
 /**
+ * 为指定发行版派生一个执行主机注册。
+ * `execHostHandle` / `execHostDisplayName` 只作用于配置的默认发行版；其它发行版固定
+ * `wsl-<distro>` / `WSL · <distro>`（否则多台会撞同一个 handle）。
+ */
+export function execHostRegistrationFor(cfg, distro) {
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  if (c.execHost === false) return null;
+  const base = typeof c.distro === 'string' ? c.distro.trim() : '';
+  const name = typeof distro === 'string' && distro.trim() ? distro.trim() : base;
+  if (!name) return null;
+  if (name === base) return execHostRegistrationOf(c);
+  return { handle: `wsl-${name}`, displayName: `WSL · ${name}`, distro: name };
+}
+
+/**
+ * 本插件的全部执行主机注册：配置的默认发行版 + `distros` 里枚举到的发行版（去重、保序）。
+ * @param cfg 已归一配置
+ * @param distros 本机发现的发行版列表（由调用方枚举/测试注入）
+ */
+export function execHostRegistrationsOf(cfg, distros) {
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  if (c.execHost === false) return [];
+  const names = [];
+  const push = (value) => {
+    const name = typeof value === 'string' ? value.trim() : '';
+    // WSL 发行版名大小写不敏感：大小写不同的同名发行版只能注册一次，否则会撞出两个 handle。
+    if (!name || names.some((existing) => existing.toLowerCase() === name.toLowerCase())) return;
+    names.push(name);
+  };
+  push(c.distro);
+  if (Array.isArray(distros)) for (const d of distros) push(d);
+  const out = [];
+  for (const name of names) {
+    const reg = execHostRegistrationFor(c, name);
+    if (reg) out.push(reg);
+  }
+  return out;
+}
+
+/**
  * 根插件 `apply` 调用：在 `execHosts` 与 `subprocess` 两个服务可用时注册一个 WSL 执行主机。
  * 服务不存在（未启用 exec-host bundle）时静默不安装；注册失败写 startup.log，不冒泡破坏插件加载。
  * @param {object} ctx Cordis 上下文（根的或 isolate 的）
@@ -542,22 +589,27 @@ export function execHostRegistrationOf(cfg) {
  */
 export function installExecHostWsl(ctx, config = {}, options = {}) {
   const log = typeof options.log === 'function' ? options.log : logStartup;
+  // 启动期异步发现新发行版后，index 会把它们追加进同一个 registrations 数组再调 sync() 补注册。
+  let syncImpl = null;
+  const api = { sync: () => { try { syncImpl?.(); } catch { /* 补注册失败不冒泡 */ } } };
   log(
     `exec-host-wsl：开始安装（platform=${process.platform}，execHost=${String(config?.execHost)}，` +
       `distro=${String(config?.distro ?? '')}，hasInject=${typeof ctx?.inject === 'function'}）`,
   );
   if (process.platform !== 'win32') {
     log('exec-host-wsl 跳过注册：非 win32 平台');
-    return;
+    return api;
   }
   if (!ctx || typeof ctx.inject !== 'function') {
     log('exec-host-wsl 跳过注册：ctx.inject 不可用');
-    return;
+    return api;
   }
-  const registration = execHostRegistrationOf(config);
-  if (!registration) {
+  const registrations = Array.isArray(options.registrations)
+    ? options.registrations
+    : execHostRegistrationsOf(config, Array.isArray(options.distros) ? options.distros : []);
+  if (registrations.length === 0) {
     log('exec-host-wsl 跳过注册：execHost 已关闭或 distro 为空（没有可派生的 WSL 主机 handle）');
-    return;
+    return api;
   }
   // 服务可能在属性上、也可能走 get()；两路都试，避免静默跳过注册。
   const serviceOf = (source, key) => {
@@ -576,56 +628,86 @@ export function installExecHostWsl(ctx, config = {}, options = {}) {
   // 先只等 execHosts（它是注册宿主的核心依赖），再单独等 subprocess：两个服务分别注入更稳，
   // 不会因为其中一个上线时序导致整对依赖的注入回调永远不执行。
   ctx.inject(['execHosts'], (child) => {
-    log(`exec-host-wsl：execHosts 注入回调触发（handle=${registration.handle}）`);
+    log(`exec-host-wsl：execHosts 注入回调触发（handles=${registrations.map((r) => r.handle).join(', ')}）`);
     const execHosts = serviceOf(child, 'execHosts') ?? serviceOf(ctx, 'execHosts');
     if (!execHosts || typeof execHosts.register !== 'function' || typeof execHosts.handle !== 'function') {
-      log(`exec-host-wsl 跳过注册（handle=${registration.handle}）：execHosts 服务不可用或版本不匹配`);
+      log(`exec-host-wsl 跳过注册（handles=${registrations.map((r) => r.handle).join(', ')}）：execHosts 服务不可用或版本不匹配`);
       return;
     }
-    let registered = false;
+    const registered = new Set();
+    const disposers = [];
+    let waitingSubprocess = false;
+    let effectInstalled = false;
     const install = (source) => {
-      if (registered) return true;
+      if (registered.size >= registrations.length) return true;
       const subprocess = serviceOf(source, 'subprocess') ?? serviceOf(child, 'subprocess') ?? serviceOf(ctx, 'subprocess');
       if (!subprocess) {
-        log(`exec-host-wsl 等待 subprocess 服务（handle=${registration.handle}）`);
+        if (!waitingSubprocess) {
+          waitingSubprocess = true;
+          log(`exec-host-wsl 等待 subprocess 服务（handles=${registrations.map((r) => r.handle).join(', ')}）`);
+        }
         return false;
       }
-      let transport;
-      try {
-        transport = createExecHostWslTransport({ cfg: config, subprocess, log });
-      } catch (e) {
-        log(`exec-host-wsl 构造失败：${messageOf(e)}`);
-        return true; // 已明确失败，不等于「缺 subprocess」，不再等第二次注入重试
+      for (const registration of registrations) {
+        if (!registration || typeof registration.handle !== 'string' || !registration.handle) continue;
+        if (registered.has(registration.handle)) continue;
+        registered.add(registration.handle); // 先占位：构造/注册失败都是终态，不重复尝试
+        // 非默认发行版的家目录在注册时未知（不能为了拿 $HOME 在启动期把所有发行版拉起来）：
+        // transport 在首次 open 时经 resolveCfg 异步解析；默认发行版直接用已归一配置。
+        const cfg = registration.distro === config.distro
+          ? { ...config, distro: registration.distro }
+          : { ...config, distro: registration.distro, wslHome: '' };
+        let transport;
+        try {
+          transport = createExecHostWslTransport({
+            cfg,
+            subprocess,
+            log,
+            ...(typeof registration.resolveCfg === 'function' ? { resolveCfg: registration.resolveCfg } : {}),
+          });
+        } catch (e) {
+          log(`exec-host-wsl 构造失败（handle=${registration.handle}）：${messageOf(e)}`);
+          continue;
+        }
+        let dispose;
+        try {
+          dispose = execHosts.register(
+            { handle: execHosts.handle(registration.handle), displayName: registration.displayName },
+            transport,
+          );
+        } catch (e) {
+          // handle 已被别的提供方占用 / 服务版本不匹配：明确记日志，用户可在配置里换 execHostHandle。
+          log(`exec-host-wsl 注册失败（handle=${registration.handle}）：${messageOf(e)}`);
+          continue;
+        }
+        if (typeof dispose === 'function') disposers.push(dispose);
+        log(`exec-host-wsl 已注册：handle=${registration.handle} displayName=${registration.displayName}`);
       }
-      let dispose;
-      try {
-        dispose = execHosts.register(
-          { handle: execHosts.handle(registration.handle), displayName: registration.displayName },
-          transport,
-        );
-      } catch (e) {
-        // handle 已被别的提供方占用 / 服务版本不匹配：明确记日志，用户可在配置里换 execHostHandle。
-        log(`exec-host-wsl 注册失败（handle=${registration.handle}）：${messageOf(e)}`);
-        return true; // 冲突/版本不匹配是终态，不因 subprocess 注入再重试一次
-      }
-      registered = true;
-      log(`exec-host-wsl 已注册：handle=${registration.handle} displayName=${registration.displayName}`);
-      if (typeof child.effect === 'function') {
+      if (disposers.length > 0 && !effectInstalled && typeof child.effect === 'function') {
+        effectInstalled = true;
         child.effect(() => () => {
-          try {
-            dispose?.();
-          } catch {
-            /* ignore */
+          for (const dispose of disposers.splice(0)) {
+            try {
+              dispose?.();
+            } catch {
+              /* ignore */
+            }
           }
         });
       }
       return true;
     };
+    // 补注册：只处理追加进 registrations 的新 handle；已注册过的跳过。
+    syncImpl = () => {
+      if (registered.size < registrations.length) install(child);
+    };
     if (install(child)) return;
     ctx.inject(['subprocess'], (subChild) => {
+      waitingSubprocess = false;
       if (!install(subChild)) {
-        log(`exec-host-wsl 跳过注册（handle=${registration.handle}）：subprocess 服务不可用`);
+        log(`exec-host-wsl 跳过注册（handles=${registrations.map((r) => r.handle).join(', ')}）：subprocess 服务不可用`);
       }
     });
   });
+  return api;
 }

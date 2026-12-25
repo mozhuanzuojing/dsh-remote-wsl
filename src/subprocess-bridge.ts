@@ -41,7 +41,7 @@ import path from 'node:path';
 
 import { parseWslUncPath } from './unc-path.ts';
 import { gitSpawnRewrite, translateGitEnv, translateGitEnvValue, nativeGitRewrite, isGitDiscovery, isGitProgram } from './git-route.ts';
-import { execHostRegistrationOf } from './exec-host-wsl.ts';
+import { execHostRegistrationsOf } from './exec-host-wsl.ts';
 import { diag } from './diag.ts';
 import { WSL_TERMINAL_CONTEXT } from './terminal-context.ts';
 import { mapVisiblePathToHost, visiblePathFromHost, relativeUnderVisible } from './client-host-aware.ts';
@@ -221,7 +221,11 @@ export function installSubprocessBridge(host, cfg = {}, options = {}) {
     const terminalContext = rawEnv[WSL_TERMINAL_CONTEXT];
     let selected;
     if (terminalContext && typeof terminalContext === 'object') {
-      selected = { distro, cwd: terminalContext.cwd, shellName: terminalContext.shellPath === '/bin/sh' ? 'sh' : 'bash' };
+      selected = {
+        distro: typeof terminalContext.distro === 'string' && terminalContext.distro ? terminalContext.distro : distro,
+        cwd: terminalContext.cwd,
+        shellName: terminalContext.shellPath === '/bin/sh' ? 'sh' : 'bash',
+      };
     } else {
       // 官方 Agent 终端（terminal-bash 的 DSH_SHELL=1 / DSH_PTY_SESSION_ID）在宿主侧有
       // 自己的 sandbox argv；没有我们 userLaunch/agentLaunch 的进程内上下文时绝不改写成 WSL。
@@ -350,23 +354,31 @@ export function installSubprocessBridge(host, cfg = {}, options = {}) {
  * @param {object} ctx - 插件 context
  * @param {object} [rawConfig] - 插件配置
  */
-export function installSubprocessBridgeFromContext(ctx, rawConfig = {}) {
+export function installSubprocessBridgeFromContext(ctx, rawConfig = {}, options = {}) {
   if (!ctx || typeof ctx.inject !== 'function') return;
   ctx.inject(['subprocess'], (child) => {
     const host = typeof child.get === 'function' ? child.get('subprocess') : undefined;
     if (!host) return;
-    const registration = execHostRegistrationOf(rawConfig);
+    const externalRegistrations = Array.isArray(options.registrations);
+    const registrations = externalRegistrations ? options.registrations : execHostRegistrationsOf(rawConfig ?? {}, []);
+    if (!externalRegistrations && registrations.length === 0) return;
+    // 共享数组会随异步发现追加新发行版：每次按当前 handle 现查，不在安装时拍快照。
+    const distroOfHandle = (id) => {
+      const reg = registrations.find((r) => r && String(r.handle) === String(id));
+      return reg ? String(reg.distro ?? '') : '';
+    };
     const hostForSession = (sessionId) => {
       try {
-        if (!sessionId || !registration) return undefined;
+        if (!sessionId) return undefined;
         const sessions = typeof child.get === 'function' ? child.get('sessions') : undefined;
         const workingDirectory = typeof child.get === 'function' ? child.get('workingDirectory') : undefined;
         if (!sessions || typeof sessions.get !== 'function' || !workingDirectory || typeof workingDirectory.host !== 'function') return undefined;
         const session = sessions.get(sessionId);
         if (!session) return undefined;
         const selectedHost = workingDirectory.host(session);
-        if (!selectedHost || selectedHost.id !== registration.handle) return undefined;
-        return { distro: String(rawConfig?.distro ?? ''), cwd: selectedHost.cwd };
+        const distro = selectedHost ? distroOfHandle(selectedHost.id) : '';
+        if (!distro) return undefined;
+        return { distro, cwd: selectedHost.cwd };
       } catch {
         return undefined;
       }
@@ -376,7 +388,7 @@ export function installSubprocessBridgeFromContext(ctx, rawConfig = {}) {
         if (!cwd || typeof cwd !== 'string' || isWslUncCwd(cwd)) return undefined;
         const agents = typeof child.get === 'function' ? child.get('agents') : undefined;
         const workingDirectory = typeof child.get === 'function' ? child.get('workingDirectory') : undefined;
-        if (!registration || !agents || typeof agents.list !== 'function' || !workingDirectory) return undefined;
+        if (registrations.length === 0 || !agents || typeof agents.list !== 'function' || !workingDirectory) return undefined;
         const found = new Map();
         let localCovers = false;
         for (const agent of agents.list()) {
@@ -395,9 +407,10 @@ export function installSubprocessBridgeFromContext(ctx, rawConfig = {}) {
           const covered = isVisiblePathUnder(visible, cwd) ||
             (selectedHost && typeof selectedHost.cwd === 'string' && isVisiblePathUnder(selectedHost.cwd, cwd));
           if (!covered) continue;
-          if (selectedHost && selectedHost.id === registration.handle) {
+          const distro = selectedHost ? distroOfHandle(selectedHost.id) : '';
+          if (distro) {
             const item = {
-              distro: String(rawConfig?.distro ?? ''),
+              distro,
               visibleRoot: String(visible),
               hostRoot: String(selectedHost.cwd ?? ''),
             };

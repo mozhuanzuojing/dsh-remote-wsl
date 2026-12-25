@@ -253,6 +253,30 @@ test('transport：显式 execHostRipgrep 不探测；execHostNode 透传到启�
   assert.equal(launch.at(-1), '/opt/rg');
 });
 
+test('transport：resolveCfg 在首次 open 时解析非默认发行版的家目录（多发行版延迟探测）', async () => {
+  const fake = makeFakeSubprocess();
+  const base = { ...CFG, distro: 'Ubuntu', wslHome: '' };
+  let resolved = 0;
+  const transport = createExecHostWslTransport({
+    cfg: base,
+    subprocess: fake.subprocess,
+    bundle: { source: SRC },
+    relaySource: RELAY_SRC,
+    resolveCfg: async () => {
+      resolved += 1;
+      return { ...base, wslHome: '/home/u' };
+    },
+  });
+  const ch = await transport.open({});
+  assert.equal(resolved, 1);
+  const target = `/home/u/${CACHE_REL}/daemon-1-${ART.digest.slice(0, 16)}.js`;
+  assert.equal(fake.calls[0].argv.at(-1), target, '上传目标用解析出的家目录');
+  const launch = fake.calls[3].argv;
+  assert.ok(launch.includes('/home/u'), '启动命令带 --cd /home/u');
+  ch.close();
+  await ch.ended;
+});
+
 test('transport：上传失败后不缓存失败，下一次 open 会重传并成功', async () => {
   const fake = makeFakeSubprocess({ failUploads: 1 });
   const transport = createExecHostWslTransport({ cfg: CFG, subprocess: fake.subprocess, bundle: { source: SRC }, relaySource: RELAY_SRC });

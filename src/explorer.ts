@@ -69,7 +69,8 @@ import { targetProblem, NO_DISTRO_REASON, NO_HOME_REASON, refreshAutoTarget } fr
 import { asConfigText } from './target-detect.ts';
 import { buildVsCodeOpenArgs, buildVsCodeWslUri, buildWslUncCandidates } from './open-editor.ts';
 import { createWslRpc } from './wsl-rpc.ts';
-import { execHostRegistrationOf } from './exec-host-wsl.ts';
+import { execHostRegistrationFor, execHostRegistrationsOf } from './exec-host-wsl.ts';
+import { resolveDistroHome, resolveDistroHomeAsync, selectableDistros } from './distros.ts';
 import { readDaemonRecord } from './daemon-protocol.ts';
 import { doctorReport } from './doctor.ts';
 import { collectDoctorFacts } from './doctor-facts.ts';
@@ -832,54 +833,22 @@ async function resolveTarget(args, method, pathOptions = undefined) {
   }
 
   /**
-   * 非配置发行版的**家目录**：进程内缓存，成功只解析一次。
+   * 非配置发行版的**家目录**：唯一真源是 distros.ts / target-detect 的进程缓存
+   * （同步与异步探测共用；成功后写回，异步失败不缓存、可重试）。
    *
    * 为什么必须解析而不是猜：守护的 state 目录是 `${wslHome}/.dsh/remote-wsl`（`stateDirLinux`），
    * 家目录错了 ⇒ 既找不到那台发行版已有的守护，也会把新守护的元数据写到别处。
    * 代价（**如实写在这里**）：`wsl -d <distro>` 会把**未运行**的发行版拉起来 —— 这只发生在
-   * 用户显式切到该发行版时（配置里的那台短路，不探测），且结果按进程缓存；
-   * 失败缓存 60s，避免每次刷新都去敲一次坏掉的发行版。
-   */
-  const distroHomeCache = new Map();
-
-  /**
-   * 异步预热非默认发行版的家目录（在 resolveDistro 的 await 点调用）。
-   * 目的：把 `wsl -d X printf $HOME` 从 cfgFor → distroHome 的**同步**路径挪到请求的 await 点，
-   * 避免在同步段里阻塞最多 8 秒；失败仍按 60 秒缓存（与同步版共用同一份缓存）。
+   * 用户显式切到该发行版时（配置里的那台短路，不探测），且结果按进程缓存。
    */
   async function ensureDistroHome(distro) {
     if (distro === cfg.distro) return cfg.wslHome;
-    const hit = distroHomeCache.get(distro);
-    if (hit !== undefined && (hit.home !== null || Date.now() - hit.at < 60000)) return hit.home ?? cfg.wslHome;
-    let home = null;
-    try {
-      const out = (await execWslText(distro, 'printf %s "$HOME"', 8000)).trim();
-      if (out.startsWith('/')) home = out;
-    } catch {
-      home = null;
-    }
-    distroHomeCache.set(distro, { home, at: Date.now() });
-    return home ?? cfg.wslHome;
+    return (await resolveDistroHomeAsync(distro, cfg)) || cfg.wslHome;
   }
 
   function distroHome(distro) {
     if (distro === cfg.distro) return cfg.wslHome;
-    const hit = distroHomeCache.get(distro);
-    if (hit !== undefined && (hit.home !== null || Date.now() - hit.at < 60000)) return hit.home ?? cfg.wslHome;
-    let home = null;
-    try {
-      const res = spawnSync('wsl.exe', ['-d', distro, '--exec', 'sh', '-c', 'printf %s "$HOME"'], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 8000,
-      });
-      const out = str(res.stdout).trim();
-      if (res.status === 0 && out.startsWith('/')) home = out;
-    } catch {
-      home = null;
-    }
-    distroHomeCache.set(distro, { home, at: Date.now() });
-    return home ?? cfg.wslHome;
+    return resolveDistroHome(distro, cfg) || cfg.wslHome;
   }
 
   /**
@@ -1031,7 +1000,7 @@ async function resolveTarget(args, method, pathOptions = undefined) {
     // 见 {@link snapshotWebHosts} / {@link redactUrlToken}（纯函数，可单测）。
     const webHosts = snapshotWebHosts(deps.webHosts);
 
-    const execReg = execHostRegistrationOf(cfgFor(distro));
+    const execReg = execHostRegistrationFor(cfg, distro);
     return {
       distros,
       target: { distro, wslHome: eff.wslHome, cwd: eff.cwd, execHostHandle: execReg ? execReg.handle : null },
@@ -1437,7 +1406,7 @@ async function newSession(args) {
   if (!policy || typeof policy.setAllowedHosts !== 'function' || typeof policy.setCurrentHost !== 'function') {
     failUnavailable('remote-wsl: 宿主没有 execHostPolicy 服务 ⇒ 无法把会话切到 WSL 执行主机；请启用 DSH exec-host bundle（@deepseek-ai/dsh-client-ui-exec-host）');
   }
-  const registration = execHostRegistrationOf(cfgFor(distro));
+  const registration = execHostRegistrationFor(cfg, distro);
   if (!registration) {
     failUnavailable('remote-wsl: execHost 已关闭或发行版未配置 ⇒ 没有可选的 WSL 执行主机（检查 execHost / distro 配置）');
   }
@@ -1492,8 +1461,17 @@ async function newSession(args) {
   }
 
   const hostTarget = { kind: 'exec-host', id: registration.handle, cwd: path };
+  // 允许本插件全部 WSL 发行版主机：会话内可用官方 `change_host` 在发行版之间切换。
+  // 当前目标用会话目录；其它发行版用 `/`（不为了拿家目录在会话创建时拉起别的发行版）。
+  // 与 index 的执行主机注册同一口径：过滤 Docker Desktop 自带发行版，避免允许列表里出现未注册的 handle。
+  const allowedHosts = execHostRegistrationsOf(cfg, selectableDistros(typeof deps.listDistros === 'function' ? deps.listDistros() : [])).map((r) => ({
+    kind: 'exec-host',
+    id: r.handle,
+    cwd: r.handle === registration.handle ? path : '/',
+  }));
+  if (!allowedHosts.some((h) => h.id === registration.handle)) allowedHosts.unshift(hostTarget);
   try {
-    policy.setAllowedHosts(session, [hostTarget]);
+    policy.setAllowedHosts(session, allowedHosts);
     await policy.setCurrentHost(agent, hostTarget);
   } catch (e) {
     // 允许列表先写了 WSL 而当前主机没切过去时，恢复本机可用，避免会话既不在 WSL 又不能在本机调工具。

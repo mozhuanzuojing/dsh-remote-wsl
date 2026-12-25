@@ -26,7 +26,7 @@
  *
  * @module dsh-remote-wsl/remote-changes
  */
-import { execHostRegistrationOf } from './exec-host-wsl.ts';
+import { execHostRegistrationsOf } from './exec-host-wsl.ts';
 import { logStartup } from './startup-log.ts';
 
 /** 把 ExecHostFiles target 的 targetKey 映射成宿主可读的 UNC 路径；不匹配返回 undefined。 */
@@ -48,15 +48,33 @@ export function remoteTargetUnc(target, handle, distro) {
  * 包装根 fs 服务的 `processPath`：仅对本插件 exec-host 的 targetKey 返回 UNC；其它 target
  * 原样走原方法。返回 restore。
  */
-export function wrapRemoteProcessPath(service, { handle, distro, log } = {}) {
-  if (!service || typeof service.processPath !== 'function' || !handle) return () => {};
+export function wrapRemoteProcessPath(service, { handle, distro, registrations, log } = {}) {
+  if (!service || typeof service.processPath !== 'function') return () => {};
+  // registrations 是共享数组（异步发现会追加新发行版）：查询时现查，不在安装时拍快照。
+  const distroOfHandle = (id) => {
+    if (Array.isArray(registrations)) {
+      const reg = registrations.find((r) => r && String(r.handle) === String(id));
+      return reg ? String(reg.distro ?? '') : undefined;
+    }
+    return handle && String(id) === String(handle) ? String(distro ?? '') : undefined;
+  };
+  if (!Array.isArray(registrations) && !handle) return () => {};
   const fn = service.processPath;
   const own = Object.prototype.hasOwnProperty.call(service, 'processPath')
     ? Object.getOwnPropertyDescriptor(service, 'processPath')
     : undefined;
   const wrapped = function hostAwareProcessPath(target) {
-    const unc = remoteTargetUnc(target, handle, distro);
-    if (unc !== undefined) return unc;
+    const key = target && typeof target === 'object' ? target.targetKey : undefined;
+    if (typeof key === 'string') {
+      const nul = key.indexOf('\0');
+      if (nul > 0) {
+        const d = distroOfHandle(key.slice(0, nul));
+        if (d !== undefined) {
+          const unc = remoteTargetUnc(target, key.slice(0, nul), d);
+          if (unc !== undefined) return unc;
+        }
+      }
+    }
     return fn.apply(this, arguments);
   };
   service.processPath = wrapped;
@@ -80,10 +98,13 @@ export function wrapRemoteProcessPath(service, { handle, distro, log } = {}) {
 export function installRemoteFileCapture(ctx, rawConfig = {}, options = {}) {
   if (!ctx || typeof ctx.inject !== 'function' || typeof ctx.on !== 'function') return () => {};
   const config = rawConfig ?? {};
-  const registration = execHostRegistrationOf(config);
-  if (!registration) return () => {};
-  const handle = registration.handle;
-  const distro = String(config.distro ?? '');
+  const externalRegistrations = Array.isArray(options.registrations);
+  const registrations = externalRegistrations ? options.registrations : execHostRegistrationsOf(config, []);
+  if (!externalRegistrations && registrations.length === 0) return () => {};
+  const distroOfHandle = (id) => {
+    const reg = registrations.find((r) => r && String(r.handle) === String(id));
+    return reg ? String(reg.distro ?? '') : '';
+  };
   const log = typeof options.log === 'function' ? options.log : logStartup;
   let active = false;
   let restoreFs;
@@ -92,7 +113,7 @@ export function installRemoteFileCapture(ctx, rawConfig = {}, options = {}) {
   const handler = async function hostAwarePreExecute(exec, next) {
     if (!active) return next();
     const host = exec?.host;
-    if (!host || String(host.id ?? '') !== handle) return next();
+    if (!host || !distroOfHandle(host.id ?? '')) return next();
     let cleared = false;
     try {
       exec.host = undefined;
@@ -115,7 +136,7 @@ export function installRemoteFileCapture(ctx, rawConfig = {}, options = {}) {
     const changes = get('workspaceChanges');
     if (!fsService || !changes) return;
     try {
-      restoreFs = wrapRemoteProcessPath(fsService, { handle, distro, log });
+      restoreFs = wrapRemoteProcessPath(fsService, { registrations, log });
       active = true;
       if (typeof child.effect === 'function') child.effect(() => restoreFs);
       log('client UI host-aware：官方 workspaceChanges 的 remote file-capture 已启用（exec.host 文件工具经 UNC 捕获）');

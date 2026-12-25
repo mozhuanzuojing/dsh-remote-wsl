@@ -119,6 +119,7 @@ const autoDaemonState = { attemptedDistros: new Set(), busy: false, userStoppedD
 				const [browse, setBrowse] = React.useState({ cwd: null, status: "idle", entries: [], error: null });
 				const [showHidden, setShowHidden] = React.useState(false);
 				const [chosenDistro, setChosenDistro] = React.useState(() => readStoredDistro());
+				const [switchingDistro, setSwitchingDistro] = React.useState(null);
 				const [pathInput, setPathInput] = React.useState("");
 				const [pathError, setPathError] = React.useState(null);
 				const [mounts, setMounts] = React.useState([]);
@@ -210,7 +211,7 @@ React.useEffect(() => () => { if (copyTimer.current !== null) { clearTimeout(cop
 	setPending, setRecent, setRecentOk, setShowHidden,
 	setSlow, setState, setWidth, showHidden,
 	signalOf, slow, splitFirstSentence, splitHumanText,
-	state, t, width, i18n, copyNote, onCopySession: copySession,
+				state, t, width, i18n, copyNote, onCopySession: copySession, switchingDistro,
 	search, setSearch, searchRef, navSeq,
 	dirCache, filterEntries, sortEntries, VIRTUAL_MIN_ROWS,
 	// 键盘/可访问性原语（F-39）：两个 role=menu 与确认层共用同一套模型
@@ -254,8 +255,16 @@ React.useEffect(() => () => { if (copyTimer.current !== null) { clearTimeout(cop
 					setPathError(null);
 					setPathInput("");
 					setSearch("");
+					setSwitchingDistro(next);
+					setAction(next === null
+						? { busy: null, note: null, detail: null, error: null }
+						: { busy: null, note: t("targets.switchedNote", { distro: next }), detail: null, error: null });
 					actions.load();
 				};
+				// 快照刷新落定（ready / error）后撤掉「切换中」标记；切换后新目标由快照 target.distro 确认。
+				React.useEffect(() => {
+					if (switchingDistro !== null && (state.status === "ready" || state.status === "error")) setSwitchingDistro(null);
+				}, [state.status, switchingDistro]);
 				scope.chosenDistro = chosenDistro;
 				/** 把某个目标记为默认（只写本面板的 localStorage，不动插件配置）。 */
 				const setDefaultDistro = (name) => {

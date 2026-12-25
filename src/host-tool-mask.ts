@@ -24,7 +24,7 @@
  *
  * @module dsh-remote-wsl/host-tool-mask
  */
-import { execHostRegistrationOf } from './exec-host-wsl.ts';
+import { execHostRegistrationsOf } from './exec-host-wsl.ts';
 import { logStartup } from './startup-log.ts';
 
 export const name = 'dsh-remote-wsl-host-tool-mask';
@@ -92,14 +92,16 @@ function sameNames(a, b) {
  * 安装 per-Agent 的本地限定工具屏蔽。
  * @param ctx - cordis 上下文（根插件）
  * @param rawConfig - 已 normalize 的插件配置
- * @param options - 测试缝 { log }
+ * @param options - 测试缝/接线 { log?, registrations? }
  * @returns 同步 disposer（可重复调用）
  */
 export function installHostToolMask(ctx, rawConfig = {}, options = {}) {
   if (!ctx || typeof ctx.inject !== 'function') return () => {};
-  const registration = execHostRegistrationOf(rawConfig ?? {});
-  if (!registration) return () => {};
-  const handle = registration.handle;
+  const externalRegistrations = Array.isArray(options.registrations);
+  const registrations = externalRegistrations ? options.registrations : execHostRegistrationsOf(rawConfig ?? {}, []);
+  if (!externalRegistrations && registrations.length === 0) return () => {};
+  // 共享数组会随异步发现追加新发行版：每次按当前 handle 现查，不在安装时拍快照。
+  const isOurHandle = (id) => registrations.some((r) => r && String(r.handle) === String(id));
   const log = typeof options?.log === 'function' ? options.log : (line) => logStartup(`remote-wsl: ${line}`);
   let disposed = false;
   let stop = () => {};
@@ -169,7 +171,7 @@ export function installHostToolMask(ctx, rawConfig = {}, options = {}) {
     const onWsl = (agent) => {
       try {
         const current = policy.currentHost(agent.session);
-        return Boolean(current) && current.kind === 'exec-host' && String(current.id) === handle;
+        return Boolean(current) && current.kind === 'exec-host' && isOurHandle(current.id);
       } catch (e) {
         log(`host tool mask：读取会话主机失败（${e?.message ?? e}）`);
         return false;
@@ -280,7 +282,7 @@ export function installHostToolMask(ctx, rawConfig = {}, options = {}) {
         stop();
       });
     }
-    log(`host tool mask 已启用：WSL 主机会话隐藏本地限定工具（handle=${handle}）`);
+    log(`host tool mask 已启用：WSL 主机会话隐藏本地限定工具（handles=${registrations.map((r) => r.handle).join(', ')}）`);
   });
 
   return () => {

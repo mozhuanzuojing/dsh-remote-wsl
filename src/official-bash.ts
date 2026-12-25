@@ -20,7 +20,7 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { defaultExecHostAnchors, execHostRegistrationOf } from './exec-host-wsl.ts';
+import { defaultExecHostAnchors, execHostRegistrationsOf } from './exec-host-wsl.ts';
 import { logStartup } from './startup-log.ts';
 
 export const name = 'dsh-remote-wsl-official-bash';
@@ -68,7 +68,12 @@ export function findOfficialBashModule({ anchors, resolveModule } = {}) {
 export function localBashDenial(exec, facts = {}) {
   if (!exec || exec.name !== 'bash') return undefined;
   if (exec.host !== undefined) return undefined;
-  const handle = facts?.handle ? String(facts.handle) : '';
+  const handles = Array.isArray(facts?.handles)
+    ? facts.handles.map(String).filter(Boolean)
+    : facts?.handle
+      ? [String(facts.handle)]
+      : [];
+  const handle = handles.join('、');
   const sessionHost = facts?.sessionHost ? String(facts.sessionHost) : '';
   if (facts?.lookupFailed === true) {
     return {
@@ -77,17 +82,17 @@ export function localBashDenial(exec, facts = {}) {
         'No command was run; retry in a moment.',
     };
   }
-  if (handle && sessionHost === handle) {
+  if (handles.includes(sessionHost)) {
     return {
       reason:
-        `The bash tool refused this call: the session still selects WSL execution host "${handle}", but this call arrived ` +
+        `The bash tool refused this call: the session still selects WSL execution host "${sessionHost}", but this call arrived ` +
         'without exec.host (the execution host was not ready or was being reloaded). No command was run; retry in a moment.',
     };
   }
-  if (handle && sessionHost && sessionHost !== handle) {
+  if (handles.length && sessionHost && !handles.includes(sessionHost)) {
     return {
       reason:
-        `The bash tool only runs on WSL execution host "${handle}", but this session targets host "${sessionHost}". ` +
+        `The bash tool only runs on WSL execution host${handles.length > 1 ? 's' : ''} ${handles.length > 1 ? `(${handle})` : `"${handle}"`}, but this session targets host "${sessionHost}". ` +
         'Use a tool that supports the current host.',
     };
   }
@@ -101,9 +106,9 @@ export function localBashDenial(exec, facts = {}) {
  * 从工具调用上下文读取会话当前主机后再判定，并把拒绝原因写入启动日志（诊断用，不影响拒绝结果）。
  * 仅当 exec 为未被路由的 bash 时才读取 policy；已带 exec.host 或非 bash 直接放行。
  * @param exec - 工具执行上下文（ToolExecution）
- * @param options - { policy, handle, log }
+ * @param options - { policy, handle?, handles?, log }
  */
-export function resolveBashDenial(exec, { policy, handle, log } = {}) {
+export function resolveBashDenial(exec, { policy, handle, handles, log } = {}) {
   if (!exec || exec.name !== 'bash' || exec.host !== undefined) return undefined;
   let sessionHost;
   let lookupFailed = false;
@@ -119,7 +124,7 @@ export function resolveBashDenial(exec, { policy, handle, log } = {}) {
       }
     }
   }
-  const denial = localBashDenial(exec, { sessionHost, handle, lookupFailed });
+  const denial = localBashDenial(exec, { sessionHost, handle, handles, lookupFailed });
   if (denial && typeof log === 'function') {
     try {
       log(
@@ -141,9 +146,10 @@ export function resolveBashDenial(exec, { policy, handle, log } = {}) {
  * @param displayName - 显示名
  */
 export function bashToolGuidance(selection, handle, displayName) {
-  if (selection && selection.host === handle) {
+  const handles = Array.isArray(handle) ? handle.map(String) : [String(handle ?? '')];
+  if (selection && handles.includes(String(selection.host ?? ''))) {
     return (
-      `Tool calls in this session run on WSL execution host "${handle}" (${displayName || handle}), ` +
+      `Tool calls in this session run on WSL execution host "${selection.host}" (${displayName || selection.host}), ` +
       `in directory ${JSON.stringify(selection.cwd)}. For shell commands use the official bash tool (it is routed here by exec-host). ` +
       'Do not use pwsh for WSL commands: pwsh is local to Windows and fails here. ' +
       'Tools that do not support execution hosts (for example pwsh and Windows-side MCP tools) are not available in this session. ' +
@@ -164,8 +170,15 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
   if (platform !== 'win32') return;
   if (!ctx || typeof ctx.inject !== 'function') return;
   const log = typeof options.log === 'function' ? options.log : logStartup;
-  const registration = execHostRegistrationOf(rawConfig);
-  if (!registration) return; // execHost 关闭 / 发行版未配置 ⇒ 没有 WSL 主机可路由，不挂空壳 bash
+  const externalRegistrations = Array.isArray(options.registrations);
+  const registrations = externalRegistrations ? options.registrations : execHostRegistrationsOf(rawConfig, []);
+  if (!externalRegistrations && registrations.length === 0) return; // execHost 关闭 / 发行版未配置 ⇒ 没有 WSL 主机可路由，不挂空壳 bash
+  // 共享数组会随异步发现追加新发行版：每次调用现取，不在安装时拍快照。
+  const handlesOf = () => registrations.map((r) => String(r.handle));
+  const displayNameOf = (id) => {
+    const reg = registrations.find((r) => String(r.handle) === String(id));
+    return reg ? String(reg.displayName ?? id) : String(id);
+  };
   let disposed = false;
   if (typeof ctx.effect === 'function') {
     ctx.effect(() => () => {
@@ -240,7 +253,7 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
         try {
           tools.guard((exec) => resolveBashDenial(exec, {
             policy: get('execHostPolicy'),
-            handle: registration.handle,
+            handles: handlesOf(),
             log,
           }));
         } catch (e) {
@@ -249,7 +262,7 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
       }
       const sp = get('systemPrompt');
       const policy = get('execHostPolicy');
-      if (registration && sp && typeof sp.context === 'function' && policy && typeof policy.currentHost === 'function') {
+      if ((externalRegistrations || registrations.length > 0) && sp && typeof sp.context === 'function' && policy && typeof policy.currentHost === 'function') {
         try {
           const base = typeof sp.getContextOrder === 'function' ? sp.getContextOrder('WORKING_DIRECTORY') : 100;
           sp.context({
@@ -261,7 +274,7 @@ export function applyOfficialBash(ctx, rawConfig = {}, options = {}) {
               try {
                 const current = agent && agent.session ? policy.currentHost(agent.session) : undefined;
                 const selected = current && current.kind === 'exec-host' ? { host: current.id, cwd: current.cwd } : undefined;
-                return bashToolGuidance(selected, registration.handle, registration.displayName);
+                return bashToolGuidance(selected, handlesOf(), selected ? displayNameOf(selected.host) : '');
               } catch {
                 return '';
               }
